@@ -2,6 +2,7 @@ import unittest
 import os
 import io
 import json
+import ssl
 from unittest.mock import patch, MagicMock
 from http.server import HTTPServer
 from urllib.error import URLError
@@ -88,6 +89,9 @@ class TestProxyHandler(unittest.TestCase):
 
         self.assertEqual(handler.wfile.getvalue(), b'{"status":"ok"}')
         handler.send_response.assert_called_with(200)
+        context = mock_urlopen.call_args.kwargs["context"]
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
 
     @patch("cleanarr.webhook.proxy._forward_webhook_request")
     @patch("cleanarr.webhook.proxy._publish_webhook_event_to_sqs")
@@ -422,6 +426,30 @@ class TestOidcRetryAndFormParse(unittest.TestCase):
 
         self.assertEqual(token, "tok-1")
         self.assertEqual(mock_urlopen.call_count, 3)
+        for call in mock_urlopen.call_args_list:
+            context = call.kwargs["context"]
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+
+    @patch("cleanarr.webhook.proxy.urlopen")
+    @patch("cleanarr.webhook.proxy._fetch_oidc_access_token", return_value="tok-1")
+    def test_assume_role_verifies_tls(self, _fetch_token, mock_urlopen):
+        response = mock_urlopen.return_value.__enter__.return_value
+        response.read.return_value = b"""
+            <AssumeRoleWithWebIdentityResponse>
+                <Credentials>
+                    <AccessKeyId>test-key</AccessKeyId>
+                    <SecretAccessKey>test-secret</SecretAccessKey>
+                    <SessionToken>test-token</SessionToken>
+                    <Expiration>2030-01-01T00:00:00Z</Expiration>
+                </Credentials>
+            </AssumeRoleWithWebIdentityResponse>
+        """
+
+        self.assertEqual(proxy_module._assume_role_with_web_identity()["access_key"], "test-key")
+        context = mock_urlopen.call_args.kwargs["context"]
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
 
     def test_form_fields_urlencoded(self):
         body = b"event=media.scrobble&payload=%7B%22ok%22%3Atrue%7D"
