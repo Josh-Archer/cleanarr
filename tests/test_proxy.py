@@ -5,7 +5,7 @@ import json
 import ssl
 from unittest.mock import patch, MagicMock
 from http.server import HTTPServer
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import apps.webhook.main as main_module
 import cleanarr.webhook.proxy as proxy_module
@@ -59,39 +59,80 @@ class TestProxyHandler(unittest.TestCase):
 
     @patch("cleanarr.webhook.proxy.urlopen")
     @patch("cleanarr.webhook.proxy.sign_headers")
-    def test_do_POST_success(self, mock_sign, mock_urlopen):
-        # Mock dependencies
-        mock_sign.return_value = {"Authorization": "AWS4...", "Content-Type": "application/json"}
-        
-        mock_response = MagicMock()
-        mock_response.read.return_value = b'{"status":"ok"}'
-        mock_response.status = 200
-        mock_response.headers = {"Content-Type": "application/json"}
-        mock_urlopen.return_value.__enter__.return_value = mock_response
+    def test_do_POST_forwarding_logs_only_safe_summary(self, mock_sign, mock_urlopen):
+        request_body = b'{"message":"fixture-request-body"}'
+        response_body = b'{"message":"fixture-response-body"}'
+        response_type = "application/json; fixture-response-type"
+        response_headers = {"Content-Type": response_type, "Set-Cookie": "session=fixture-response-cookie"}
+        request_token = "fixture-request-token"
+        authorization = "fixture-authorization"
+        upstream_url = "http://lambda/fixture-upstream-url"
+        error_reason = "fixture-connection-error"
+        mock_sign.return_value = {"Authorization": authorization, "Content-Type": "application/json"}
 
-        # Instantiate handler manually
-        # Note: BaseHTTPRequestHandler.__init__ calls handle() which we want to avoid
-        with patch.object(proxy_module.ProxyHandler, 'setup'), \
-             patch.object(proxy_module.ProxyHandler, 'handle'), \
-             patch.object(proxy_module.ProxyHandler, 'finish'):
-            handler = proxy_module.ProxyHandler(self.mock_request, ("127.0.0.1", 12345), self.mock_server)
-        
-        handler.path = "/plex/webhook"
-        handler.headers = {"Content-Length": "2", "Content-Type": "application/json"}
-        handler.rfile = io.BytesIO(b"{}")
-        handler.wfile = io.BytesIO()
-        handler.send_response = MagicMock()
-        handler.send_header = MagicMock()
-        handler.end_headers = MagicMock()
+        for status in (200, 403, 502):
+            with self.subTest(status=status):
+                mock_sign.reset_mock()
+                mock_urlopen.reset_mock()
+                mock_urlopen.side_effect = None
+                expected_body = response_body
+                expected_type = response_type
+                if status == 200:
+                    response = mock_urlopen.return_value.__enter__.return_value
+                    response.read.return_value = response_body
+                    response.status = status
+                    response.headers = response_headers
+                elif status == 403:
+                    mock_urlopen.side_effect = HTTPError(
+                        upstream_url, status, "Forbidden", response_headers, io.BytesIO(response_body)
+                    )
+                else:
+                    mock_urlopen.side_effect = URLError(error_reason)
+                    expected_body = b'{"error":"upstream_unreachable"}\n'
+                    expected_type = "application/json"
 
-        with patch.dict(os.environ, {"CLEANARR_WEBHOOK_FORWARD_URL": "http://lambda"}):
-            handler.do_POST()
+                with patch.object(proxy_module.ProxyHandler, "setup"), \
+                     patch.object(proxy_module.ProxyHandler, "handle"), \
+                     patch.object(proxy_module.ProxyHandler, "finish"):
+                    handler = proxy_module.ProxyHandler(self.mock_request, ("127.0.0.1", 12345), self.mock_server)
 
-        self.assertEqual(handler.wfile.getvalue(), b'{"status":"ok"}')
-        handler.send_response.assert_called_with(200)
-        context = mock_urlopen.call_args.kwargs["context"]
-        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
-        self.assertTrue(context.check_hostname)
+                handler.path = f"/plex/webhook?token={request_token}"
+                handler.headers = {"Content-Length": str(len(request_body)), "Content-Type": "application/json"}
+                handler.rfile = io.BytesIO(request_body)
+                handler.wfile = io.BytesIO()
+                handler.send_response = MagicMock()
+                handler.send_header = MagicMock()
+                handler.end_headers = MagicMock()
+
+                with patch.dict(os.environ, {"CLEANARR_WEBHOOK_FORWARD_URL": upstream_url}), \
+                     patch.object(proxy_module, "WEBHOOK_SECRET", request_token), \
+                     patch.object(proxy_module, "WEBHOOK_SECRET_PREVIOUS", ""), \
+                     patch.object(proxy_module, "_queue_url", return_value=""), \
+                     self.assertLogs(proxy_module.LOG, level="DEBUG") as logs:
+                    handler.do_POST()
+
+                self.assertEqual(handler.wfile.getvalue(), expected_body)
+                handler.send_response.assert_called_once_with(status)
+                handler.send_header.assert_called_once_with("Content-Type", expected_type)
+                mock_sign.assert_called_once_with(
+                    f"{upstream_url}/plex/webhook", request_body, "application/json", request_token
+                )
+                request = mock_urlopen.call_args.args[0]
+                self.assertEqual(mock_urlopen.call_count, 1)
+                self.assertEqual(request.data, request_body)
+                self.assertEqual(request.get_header("Authorization"), authorization)
+                context = mock_urlopen.call_args.kwargs["context"]
+                self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+                self.assertTrue(context.check_hostname)
+                self.assertEqual(
+                    [record.getMessage() for record in logs.records],
+                    [f"Webhook forwarding result target=lambda status={status} response_bytes={len(expected_body)}"],
+                )
+                for value in (
+                    "fixture-request-body", "fixture-response-body", "fixture-response-type", "fixture-response-cookie",
+                    request_token, authorization, upstream_url, error_reason,
+                ):
+                    self.assertNotIn(value, "\n".join(logs.output))
 
     @patch("cleanarr.webhook.proxy._forward_webhook_request")
     @patch("cleanarr.webhook.proxy._publish_webhook_event_to_sqs")

@@ -637,27 +637,28 @@ def _forward_webhook_request(body: bytes, content_type: str, token: str):
     headers = sign_headers(target, body, content_type, token)
     req = Request(target, data=body, headers=headers, method="POST")
 
+    log_level = logging.INFO
     try:
         with urlopen(req, timeout=30, context=_TLS_CONTEXT) as resp:
             payload = resp.read()
-            return {
-                "status": resp.status,
-                "content_type": resp.headers.get("Content-Type", "application/json"),
-                "payload": payload,
-            }
+            status = resp.status
+            response_content_type = resp.headers.get("Content-Type", "application/json")
     except HTTPError as exc:
-        return {
-            "status": exc.code,
-            "content_type": exc.headers.get("Content-Type", "application/json"),
-            "payload": exc.read(),
-        }
+        status = exc.code
+        response_content_type = exc.headers.get("Content-Type", "application/json")
+        payload = exc.read()
     except URLError:
-        LOG.exception("Upstream invocation failed")
-        return {
-            "status": 502,
-            "content_type": "application/json",
-            "payload": b'{"error":"upstream_unreachable"}\n',
-        }
+        log_level = logging.WARNING
+        status = 502
+        response_content_type = "application/json"
+        payload = b'{"error":"upstream_unreachable"}\n'
+
+    LOG.log(log_level, "Webhook forwarding result target=lambda status=%d response_bytes=%d", status, len(payload))
+    return {
+        "status": status,
+        "content_type": response_content_type,
+        "payload": payload,
+    }
 
 def _parse_emby_webhook_event(body: bytes, remote_addr: str, method: str) -> dict:
     payload = None
