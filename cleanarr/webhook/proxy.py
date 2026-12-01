@@ -6,6 +6,7 @@ import html
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -20,6 +21,8 @@ from cleanarr.webhook.auth import extract_token, verify_from_http
 
 LOG = logging.getLogger("cleanarr-webhook-proxy")
 logging.basicConfig(level=logging.INFO)
+
+_TLS_CONTEXT = ssl.create_default_context()
 
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
@@ -262,7 +265,7 @@ def _fetch_oidc_access_token() -> str:
             method="POST",
         )
         try:
-            with urlopen(req, timeout=5) as resp:
+            with urlopen(req, timeout=5, context=_TLS_CONTEXT) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             last_error = exc
@@ -293,7 +296,7 @@ def _assume_role_with_web_identity() -> dict:
         }
     )
     req = Request(f"{STS_ENDPOINT}/?{query}", method="GET")
-    with urlopen(req, timeout=15) as resp:
+    with urlopen(req, timeout=15, context=_TLS_CONTEXT) as resp:
         payload = resp.read().decode("utf-8")
 
     root = ET.fromstring(payload)
@@ -635,7 +638,7 @@ def _forward_webhook_request(body: bytes, content_type: str, token: str):
     req = Request(target, data=body, headers=headers, method="POST")
 
     try:
-        with urlopen(req, timeout=30) as resp:
+        with urlopen(req, timeout=30, context=_TLS_CONTEXT) as resp:
             payload = resp.read()
             return {
                 "status": resp.status,
