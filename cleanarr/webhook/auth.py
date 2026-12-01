@@ -5,6 +5,8 @@ Verification is opt-in: when no secret is configured, requests are accepted
 
 When any secret is configured, verification fails closed: missing or invalid
 token/signature credentials are rejected.
+Configured secrets must contain no whitespace. Invalid configuration rejects
+all requests, including when another configured secret is valid.
 """
 
 from __future__ import annotations
@@ -28,20 +30,15 @@ SIGNATURE_HEADER_NAMES: Sequence[str] = (
 )
 
 
-def _normalize_secret(value: Optional[str]) -> str:
-    return (value or "").strip()
-
-
 def configured_secrets(*secrets: Optional[str]) -> list[str]:
     """Return non-empty configured secrets (current then previous, de-duped)."""
     out: list[str] = []
     seen: set[str] = set()
     for secret in secrets:
-        normalized = _normalize_secret(secret)
-        if not normalized or normalized in seen:
+        if not secret or secret in seen:
             continue
-        seen.add(normalized)
-        out.append(normalized)
+        seen.add(secret)
+        out.append(secret)
     return out
 
 
@@ -59,9 +56,9 @@ def extract_token(
         lowered = {str(k).lower(): v for k, v in headers.items()}
         for name in TOKEN_HEADER_NAMES:
             value = lowered.get(name.lower())
-            if value is not None and str(value).strip():
-                return str(value).strip()
-    return (query_token or "").strip()
+            if value:
+                return value
+    return query_token or ""
 
 
 def extract_signature_header(
@@ -129,16 +126,19 @@ def verify_webhook_request(
 
     Returns ``(accepted, reason)`` where reason is one of:
     - ``disabled``: no secrets configured (open accept)
+    - ``invalid_secret_configuration``: a configured secret contains whitespace
     - ``ok_token``: shared secret matched
     - ``ok_signature``: HMAC signature matched
     - ``missing_credentials``: verification enabled but no token/signature
     - ``invalid_credentials``: token/signature present but did not match
     """
-    active = configured_secrets(*list(secrets))
+    active = configured_secrets(*secrets)
     if not active:
         return True, "disabled"
+    if any(char.isspace() for secret in active for char in secret):
+        return False, "invalid_secret_configuration"
 
-    provided_token = (token or "").strip()
+    provided_token = token or ""
     provided_sig = (signature_header or "").strip()
     raw_body = body if body is not None else b""
 

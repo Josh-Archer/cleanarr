@@ -1,7 +1,6 @@
 import os
 import sys
 import unittest
-from unittest.mock import patch
 
 repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if repo_root not in sys.path:
@@ -9,6 +8,7 @@ if repo_root not in sys.path:
 
 from cleanarr.webhook.auth import (  # noqa: E402
     compute_hmac_sha256_hex,
+    verification_enabled,
     verify_from_http,
     verify_webhook_request,
 )
@@ -16,9 +16,38 @@ from cleanarr.webhook.auth import (  # noqa: E402
 
 class TestWebhookAuthHelpers(unittest.TestCase):
     def test_disabled_when_no_secrets(self):
-        ok, reason = verify_webhook_request(secrets=(None, "", "  "))
+        ok, reason = verify_webhook_request(secrets=(None, ""))
         self.assertTrue(ok)
         self.assertEqual(reason, "disabled")
+
+    def test_whitespace_in_configured_secret_fails_closed(self):
+        for secret in (" current", "current ", "cur rent", " \t", "current\u00a0"):
+            with self.subTest(secret=secret):
+                self.assertTrue(verification_enabled(secret))
+                self.assertEqual(
+                    verify_webhook_request(secrets=(secret,)),
+                    (False, "invalid_secret_configuration"),
+                )
+
+    def test_invalid_previous_secret_rejects_valid_credentials(self):
+        self.assertEqual(
+            verify_webhook_request(secrets=("current", "previous\n"), token="current"),
+            (False, "invalid_secret_configuration"),
+        )
+
+    def test_reject_whitespace_in_incoming_tokens(self):
+        for token in (" current", "current\t", "cur rent", " "):
+            with self.subTest(token=token):
+                self.assertEqual(
+                    verify_from_http(
+                        secrets=("current",), headers={"X-Webhook-Token": token}
+                    ),
+                    (False, "invalid_credentials"),
+                )
+                self.assertEqual(
+                    verify_from_http(secrets=("current",), query_token=token),
+                    (False, "invalid_credentials"),
+                )
 
     def test_fail_closed_missing_credentials(self):
         ok, reason = verify_webhook_request(secrets=("s3cret",), token="", signature_header="")
