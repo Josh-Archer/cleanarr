@@ -2167,8 +2167,47 @@ class MediaCleanup:
             else:
                 logger.info(f"Sonarr blocklisted executable-only torrent {download_id}")
 
+    def _lidarr_import_history_contains(self, download_id, added_date):
+        """Verify the newest exact torrent import without paging global history."""
+        raw_id = str(download_id or "").strip()
+        if not re.fullmatch(r"[a-fA-F0-9]{40}", raw_id):
+            return None
+
+        # Lidarr compares DownloadId as text. Try the common case variants,
+        # but independently validate the returned ID even if the server
+        # silently ignores filters. A title match alone is not proof.
+        for candidate in dict.fromkeys((raw_id.upper(), raw_id.lower(), raw_id)):
+            response = self._lidarr_request(
+                f"history?eventType=3&page=1&pageSize=1&downloadId={candidate}"
+                "&sortKey=date&sortDirection=descending"
+            )
+            if not isinstance(response, dict) or not isinstance(response.get("records"), list):
+                logger.warning("Lidarr import history unavailable; retaining torrent")
+                return None
+            records = response["records"]
+            if not records:
+                continue
+            if len(records) != 1 or not isinstance(records[0], dict):
+                return None
+            event = records[0]
+            event_id = event.get("downloadId")
+            if not isinstance(event_id, str) or event_id.casefold() != raw_id.casefold():
+                return None
+            kind = event.get("eventType")
+            if kind != 3 and kind != "trackFileImported":
+                return None
+            try:
+                imported_at = datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
+                if imported_at.tzinfo is not None and imported_at >= added_date:
+                    return True
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return None
+        return False
+
     def _arr_import_history_contains(self, app, title, added_date, download_id=None):
         """Check an Arr import history for one release title, failing closed."""
+        if app == "lidarr":
+            return self._lidarr_import_history_contains(download_id, added_date)
         caches = getattr(self, "_stale_torrent_import_history", None)
         if caches is None:
             caches = self._stale_torrent_import_history = {}

@@ -1330,6 +1330,41 @@ class TestMediaCleanup(unittest.TestCase):
         with patch.object(self.cleanup, "_radarr_request", return_value={"records": [event], "totalRecords": 1}):
             self.assertFalse(self.cleanup._arr_import_history_contains("radarr", "Movie.Release", added_date, "a" * 40))
 
+    def test_lidarr_import_history_requests_one_exact_hash_and_accepts_recent_import(self):
+        added = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        event = {"eventType": "trackFileImported", "downloadId": "a" * 40,
+                 "date": "2026-12-02T00:00:00Z", "sourceTitle": "Different track title"}
+        with patch.object(self.cleanup, "_lidarr_request",
+                          side_effect=[{"records": []}, {"records": [event]}]) as request:
+            self.assertTrue(self.cleanup._arr_import_history_contains("lidarr", "Pack", added, "a" * 40))
+        self.assertEqual(request.call_count, 2)
+        for call, hash_value in zip(request.call_args_list, ("A" * 40, "a" * 40)):
+            self.assertIn("page=1&pageSize=1&downloadId=" + hash_value, call.args[0])
+            self.assertIn("eventType=3", call.args[0])
+
+    def test_lidarr_import_history_keeps_torrent_without_verified_current_hash(self):
+        added = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        imported = {"eventType": 3, "downloadId": "A" * 40, "sourceTitle": "Pack",
+                    "date": "2026-12-02T00:00:00Z"}
+        for response in (
+            None, {"records": []}, {"records": [{}]},
+            {"records": [dict(imported, downloadId="b" * 40)]},
+            {"records": [dict(imported, eventType="ignored")]},
+            {"records": [dict(imported, date="2026-11-30T00:00:00Z")]},
+            {"records": [dict(imported, date="2026-12-02T00:00:00")]},
+            {"records": [imported, imported]},
+        ):
+            with self.subTest(response=response):
+                with patch.object(self.cleanup, "_lidarr_request", return_value=response):
+                    self.assertIsNot(self.cleanup._arr_import_history_contains(
+                        "lidarr", "Pack", added, "a" * 40), True)
+
+    def test_lidarr_import_history_never_falls_back_to_title_or_unfiltered_request(self):
+        with patch.object(self.cleanup, "_lidarr_request") as request:
+            self.assertIsNone(self.cleanup._arr_import_history_contains(
+                "lidarr", "Pack", datetime.now(timezone.utc), "not-a-hash"))
+        request.assert_not_called()
+
     def test_arr_import_history_failure_is_unknown_not_empty_success(self):
         added_date = datetime.now(timezone.utc) - timedelta(hours=48)
         with patch.object(self.cleanup, "_radarr_request", return_value=None):
