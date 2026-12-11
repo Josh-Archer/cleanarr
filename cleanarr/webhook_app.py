@@ -26,6 +26,7 @@ from cleanarr.reporting import (
     redact_sensitive_data,
 )
 from cleanarr.webhook.auth import verify_from_http
+from cleanarr.emby_client import first_present
 
 APP = Flask(__name__)
 
@@ -1361,9 +1362,9 @@ def jellyfin_webhook():
             "guid": guid,
             "title": html.unescape(payload.get("ItemName") or payload.get("Name") or ""),
             "type": "episode" if mtype in ("episode", "series") else "movie" if mtype == "movie" else mtype,
-            "index": payload.get("IndexNumber") or payload.get("EpisodeNumber"),
-            "parentIndex": payload.get("ParentIndexNumber") or payload.get("SeasonNumber"),
-            "year": payload.get("Year") or payload.get("ProductionYear"),
+            "index": first_present(payload.get("IndexNumber"), payload.get("EpisodeNumber")),
+            "parentIndex": first_present(payload.get("ParentIndexNumber"), payload.get("SeasonNumber")),
+            "year": first_present(payload.get("Year"), payload.get("ProductionYear")),
             "parentTitle": html.unescape(payload.get("SeriesName") or ""),
             "grandparentTitle": html.unescape(payload.get("SeriesName") or ""),
             "path": payload.get("Path") or payload.get("path") or payload.get("ItemPath") or payload.get("MediaPath") or "",

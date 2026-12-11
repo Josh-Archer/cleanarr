@@ -19,6 +19,21 @@ from urllib.parse import urljoin
 import requests
 
 
+def first_present(*values: Any) -> Any:
+    """Return the first value that is not ``None`` or an empty string.
+
+    Unlike an ``a or b`` chain this keeps legitimate falsy values such as
+    ``0`` (Season 0 is Specials; episode/season index 0 are valid).
+    """
+    for value in values:
+        if value is None:
+            continue
+        if isinstance(value, str) and not value.strip():
+            continue
+        return value
+    return None
+
+
 def normalize_baseurl(baseurl: str) -> str:
     raw = (baseurl or "").strip().rstrip("/")
     if not raw:
@@ -225,7 +240,8 @@ def list_users(
         if allowed and name.lower() not in allowed:
             continue
         # Skip disabled users when the flag is present
-        if user.get("Policy", {}).get("IsDisabled"):
+        policy = user.get("Policy")
+        if isinstance(policy, dict) and policy.get("IsDisabled"):
             continue
         users.append({"id": str(user_id), "name": name})
     return users
@@ -591,20 +607,20 @@ def map_emby_webhook_payload(
         or payload.get("SeriesName")
         or ""
     )
-    year = (
-        (item.get("ProductionYear") if item else None)
-        or payload.get("Year")
-        or payload.get("ProductionYear")
+    year = first_present(
+        item.get("ProductionYear") if item else None,
+        payload.get("Year"),
+        payload.get("ProductionYear"),
     )
-    index = (
-        (item.get("IndexNumber") if item else None)
-        or payload.get("IndexNumber")
-        or payload.get("EpisodeNumber")
+    index = first_present(
+        item.get("IndexNumber") if item else None,
+        payload.get("IndexNumber"),
+        payload.get("EpisodeNumber"),
     )
-    parent_index = (
-        (item.get("ParentIndexNumber") if item else None)
-        or payload.get("ParentIndexNumber")
-        or payload.get("SeasonNumber")
+    parent_index = first_present(
+        item.get("ParentIndexNumber") if item else None,
+        payload.get("ParentIndexNumber"),
+        payload.get("SeasonNumber"),
     )
     item_id = (item.get("Id") if item else None) or payload.get("ItemId")
 
