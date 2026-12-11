@@ -100,6 +100,20 @@ def _get_env(*keys, default=None):
     return default
 
 
+def _env_int(*keys, default):
+    """Parse an integer env var; warn and use ``default`` when it is not numeric."""
+    raw = _get_env(*keys)
+    if raw is None:
+        return int(default)
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning(
+            f"Ignoring non-numeric {'/'.join(keys)}={raw!r}; using default {default}"
+        )
+        return int(default)
+
+
 def _env_flag(*keys, default="false"):
     return _get_env(*keys, default=default).lower() in ("true", "1", "yes")
 
@@ -188,16 +202,14 @@ CONFIG = {
     },
     "transmission": {
         "host": _get_env("CLEANARR_TRANSMISSION_HOST", default="transmission"),
-        "port": int(_get_env("CLEANARR_TRANSMISSION_PORT", default="9091")),
+        "port": _env_int("CLEANARR_TRANSMISSION_PORT", default=9091),
         "username": _get_env("CLEANARR_TRANSMISSION_USERNAME"),
         "password": _get_env("CLEANARR_TRANSMISSION_PASSWORD"),
-        "rpc_timeout_seconds": int(
-            _get_env("CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS", default="90")
-        ),
+        "rpc_timeout_seconds": _env_int("CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS", default=90),
     },
     "log_file": _get_env("CLEANARR_LOG_FILE", default="/logs/plex-cleanup.log"),
     "debug": _env_flag("CLEANARR_DEBUG", default="true"),
-    "stale_torrent_hours": int(_get_env("CLEANARR_STALE_TORRENT_HOURS", default="8")),
+    "stale_torrent_hours": _env_int("CLEANARR_STALE_TORRENT_HOURS", default=8),
     "stale_torrent_require_import": _env_flag(
         "CLEANARR_STALE_TORRENT_REQUIRE_IMPORT",
         default="false",
@@ -233,14 +245,12 @@ CONFIG = {
         "CLEANARR_TRANSMISSION_IO_ERROR_CLEANUP_ENABLED",
         default="false",
     ),
-    "transmission_io_error_threshold": int(
-        _get_env("CLEANARR_TRANSMISSION_IO_ERROR_THRESHOLD", default="3")
-    ),
+    "transmission_io_error_threshold": _env_int("CLEANARR_TRANSMISSION_IO_ERROR_THRESHOLD", default=3),
     "transmission_io_error_state_file": _get_env(
         "CLEANARR_TRANSMISSION_IO_ERROR_STATE_FILE",
         default="/logs/transmission-io-error-state.json",
     ),
-    "grace_days": max(0, int(_get_env("CLEANARR_GRACE_DAYS", default="0"))),
+    "grace_days": max(0, _env_int("CLEANARR_GRACE_DAYS", default=0)),
     "leaving_soon_collection": _get_env("CLEANARR_LEAVING_SOON_COLLECTION"),
     "leaving_soon_state_file": _get_env(
         "CLEANARR_LEAVING_SOON_STATE_FILE",
@@ -293,13 +303,11 @@ CONFIG = {
             "CLEANARR_SEERR_TOKEN",
             "CLEANARR_OVERSEERR_TOKEN",
         ),
-        "window_days": int(
-            _get_env(
-                "CLEANARR_SEERR_WINDOW_DAYS",
-                "CLEANARR_SEERR_REQUEST_WINDOW_DAYS",
-                "CLEANARR_OVERSEERR_WINDOW_DAYS",
-                default="30",
-            )
+        "window_days": _env_int(
+            "CLEANARR_SEERR_WINDOW_DAYS",
+            "CLEANARR_SEERR_REQUEST_WINDOW_DAYS",
+            "CLEANARR_OVERSEERR_WINDOW_DAYS",
+            default=30,
         ),
         "protected_users": _env_csv_set(
             "CLEANARR_SEERR_PROTECTED_USERS",
