@@ -13,6 +13,7 @@ Later matches are reported as shadowed.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from datetime import datetime, timezone
@@ -1489,6 +1490,8 @@ def _require_int(value: Any, path: str, *, minimum: int | None = None, maximum: 
 def _require_number(value: Any, path: str, *, minimum: float | None = None) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise RuleSchemaError(f"{path}: expected a number")
+    if not math.isfinite(value):
+        raise RuleSchemaError(f"{path}: must be a finite number")
     if minimum is not None and value < minimum:
         raise RuleSchemaError(f"{path}: must be >= {minimum}")
     return value
@@ -1515,13 +1518,16 @@ def _as_number(value: Any) -> float | None:
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
+        number = float(value)
+    elif isinstance(value, str):
         try:
-            return float(value.strip())
+            number = float(value.strip())
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    # NaN and +/-inf are not measurements; treat them as missing.
+    return number if math.isfinite(number) else None
 
 
 def _compare_number(op: str, left: float, right: float) -> bool:

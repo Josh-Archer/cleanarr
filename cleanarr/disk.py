@@ -12,6 +12,8 @@ evaluator turns that into an ``error`` decision, never a delete.
 
 from __future__ import annotations
 
+import math
+
 from typing import Any, Callable, Mapping
 
 from loguru import logger
@@ -152,6 +154,6 @@ def item_root_folder(arr_item: Any) -> str:
 def _as_bytes(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if value != value or value < 0:  # NaN or negative
+    if not math.isfinite(value) or value < 0:  # NaN, infinite, or negative
         return None
     return int(value)
