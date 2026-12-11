@@ -1935,26 +1935,42 @@ class MediaCleanup:
             return True
         logger.info(f"Searching for torrent with file: {file_path}")
         try:
-            torrents = self.transmission_io.get_torrents()
-            for torrent in torrents:
-                for tf in torrent.files():
-                    norm_tf_path = os.path.normpath(tf["name"])
-                    norm_file_path = os.path.normpath(file_path)
-                    if norm_file_path.endswith(norm_tf_path) or norm_tf_path.endswith(norm_file_path):
-                        logger.info(f"Found matching torrent: {torrent.name}")
-                        if not self._torrent_cleanup_allowed(torrent, "file-path cleanup"):
-                            continue
-                        
-                        # Check if torrent is actively downloading before removal
-                        if torrent.rate_download > 0:
-                            logger.info(f"Skipping removal of torrent {torrent.name} - actively downloading ({torrent.rate_download} B/s)")
-                            return False
-                        
-                        self.transmission_io.remove_torrent(torrent.id, delete_data=True)
-                        logger.info(f"Successfully removed torrent: {torrent.name}")
-                        return True
-            logger.warning(f"No matching torrent found for file: {file_path}")
-            return False
+            library_parts = Path(os.path.normpath(file_path)).parts
+            matches = []
+            for torrent in self.transmission_io.get_torrents():
+                files = torrent.get_files()
+                for torrent_file in files:
+                    if not torrent_file.name:
+                        continue
+                    torrent_parts = Path(torrent_file.name).parts
+                    if (not torrent_parts or ".." in torrent_parts
+                            or Path(torrent_file.name).is_absolute()):
+                        continue
+                    # Match full path components, not partial filename suffixes.
+                    if library_parts[-len(torrent_parts):] == torrent_parts:
+                        matches.append((torrent, files))
+                        break
+            if len(matches) != 1:
+                logger.warning(f"Expected one matching torrent for {file_path}; found {len(matches)}")
+                return False
+            torrent, files = matches[0]
+            # Transmission deletes the whole payload, not just the watched member.
+            if len(files) != 1:
+                logger.info(f"Keeping matching multi-file torrent: {torrent.name}")
+                return False
+            if not self._torrent_cleanup_allowed(torrent, "file-path cleanup"):
+                return False
+            if torrent.rate_download > 0:
+                logger.info(f"Skipping removal of torrent {torrent.name} - actively downloading ({torrent.rate_download} B/s)")
+                return False
+            torrent_file = files[0]
+            if (torrent.percent_done != 1 or torrent_file.size <= 0
+                    or torrent_file.completed != torrent_file.size):
+                logger.info(f"Keeping matching incomplete torrent: {torrent.name}")
+                return False
+            self.transmission_io.remove_torrent(torrent.id, delete_data=True)
+            logger.info(f"Successfully removed torrent: {torrent.name}")
+            return True
         except Exception as e:
             logger.error(f"Error removing torrent by file path {file_path}: {str(e)}")
             self._record_summary("errors", f"torrent remove by path failed: {file_path}: {e}")
