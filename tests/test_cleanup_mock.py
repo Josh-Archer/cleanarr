@@ -217,7 +217,10 @@ class TestMediaCleanup(unittest.TestCase):
         mock_torrent.id = 123
         mock_torrent.name = "Test.Torrent"
         mock_torrent.rate_download = 0
-        mock_torrent.get_files.return_value = [SimpleNamespace(name="Test.Torrent/Test.Movie.mkv")]
+        mock_torrent.percent_done = 1
+        mock_torrent.get_files.return_value = [
+            SimpleNamespace(name="Test.Torrent/Test.Movie.mkv", completed=41, size=41),
+        ]
         mock_torrent.status = 6  # Seeding
 
         self.cleanup.transmission.get_torrents.return_value = [mock_torrent]

@@ -1938,7 +1938,8 @@ class MediaCleanup:
             library_parts = Path(os.path.normpath(file_path)).parts
             matches = []
             for torrent in self.transmission_io.get_torrents():
-                for torrent_file in torrent.get_files():
+                files = torrent.get_files()
+                for torrent_file in files:
                     if not torrent_file.name:
                         continue
                     torrent_parts = Path(torrent_file.name).parts
@@ -1947,16 +1948,25 @@ class MediaCleanup:
                         continue
                     # Match full path components, not partial filename suffixes.
                     if library_parts[-len(torrent_parts):] == torrent_parts:
-                        matches.append(torrent)
+                        matches.append((torrent, files))
                         break
             if len(matches) != 1:
                 logger.warning(f"Expected one matching torrent for {file_path}; found {len(matches)}")
                 return False
-            torrent = matches[0]
+            torrent, files = matches[0]
+            # Transmission deletes the whole payload, not just the watched member.
+            if len(files) != 1:
+                logger.info(f"Keeping matching multi-file torrent: {torrent.name}")
+                return False
             if not self._torrent_cleanup_allowed(torrent, "file-path cleanup"):
                 return False
             if torrent.rate_download > 0:
                 logger.info(f"Skipping removal of torrent {torrent.name} - actively downloading ({torrent.rate_download} B/s)")
+                return False
+            torrent_file = files[0]
+            if (torrent.percent_done != 1 or torrent_file.size <= 0
+                    or torrent_file.completed != torrent_file.size):
+                logger.info(f"Keeping matching incomplete torrent: {torrent.name}")
                 return False
             self.transmission_io.remove_torrent(torrent.id, delete_data=True)
             logger.info(f"Successfully removed torrent: {torrent.name}")

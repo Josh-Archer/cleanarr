@@ -782,7 +782,11 @@ class TestMediaCleanup(unittest.TestCase):
         mock_remove_watchlist.assert_not_called()
 
     @staticmethod
-    def _rpc_torrent_for_path(torrent_id, path, rate=0):
+    def _rpc_torrent_for_path(torrent_id, path, rate=0, *, percent_done=1,
+                              completed=41, sibling=None):
+        files = [{"name": path, "bytesCompleted": completed, "length": 41}]
+        if sibling is not None:
+            files.append({"name": sibling, "bytesCompleted": 41, "length": 41})
         return RpcTorrent(fields={
             "id": torrent_id,
             "name": "Test.Torrent",
@@ -790,9 +794,10 @@ class TestMediaCleanup(unittest.TestCase):
             "labels": ["sonarr"],
             "rateDownload": rate,
             "status": 6,
-            "files": [{"name": path, "bytesCompleted": 41, "length": 41}],
-            "wanted": [1],
-            "priorities": [0],
+            "percentDone": percent_done,
+            "files": files,
+            "wanted": [1] * len(files),
+            "priorities": [0] * len(files),
         })
 
     def test_remove_torrent_by_file_path(self):
@@ -826,6 +831,30 @@ class TestMediaCleanup(unittest.TestCase):
     def test_remove_torrent_by_file_path_retains_active_download(self):
         path = "Test.Torrent/Test.Movie.mkv"
         self.cleanup.transmission.get_torrents.return_value = [self._rpc_torrent_for_path(123, path, rate=7)]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path(f"/downloads/{path}"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
+
+    def test_remove_torrent_by_file_path_keeps_pack_containing_unwatched_sibling(self):
+        path = "Season.Pack/Watched.Episode.mkv"
+        self.cleanup.transmission.get_torrents.return_value = [
+            self._rpc_torrent_for_path(123, path, sibling="Season.Pack/Unwatched.Episode.mkv"),
+        ]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path(f"/downloads/{path}"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
+
+    def test_remove_torrent_by_file_path_keeps_zero_rate_incomplete_download(self):
+        path = "Test.Torrent/Test.Movie.mkv"
+        self.cleanup.transmission.get_torrents.return_value = [
+            self._rpc_torrent_for_path(123, path, rate=0, percent_done=0.5, completed=20),
+        ]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path(f"/downloads/{path}"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
+
+    def test_remove_torrent_by_file_path_keeps_incomplete_file_even_if_torrent_reports_complete(self):
+        path = "Test.Torrent/Test.Movie.mkv"
+        self.cleanup.transmission.get_torrents.return_value = [
+            self._rpc_torrent_for_path(123, path, rate=0, percent_done=1, completed=20),
+        ]
         self.assertFalse(self.cleanup.remove_torrent_by_file_path(f"/downloads/{path}"))
         self.cleanup.transmission.remove_torrent.assert_not_called()
 
