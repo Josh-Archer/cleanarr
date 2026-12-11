@@ -802,6 +802,12 @@ class TestMediaCleanup(unittest.TestCase):
         self.assertTrue(self.cleanup.remove_torrent_by_file_path("/downloads/Test.Torrent/Test.Movie.mkv"))
         self.cleanup.transmission.remove_torrent.assert_called_once_with(123, delete_data=True)
 
+    def test_remove_torrent_by_file_path_is_noop_when_torrent_is_already_gone(self):
+        other = self._rpc_torrent_for_path(123, "Other.Release/Unwatched.Movie.mkv")
+        self.cleanup.transmission.get_torrents.return_value = [other]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path("/downloads/Watched.Release/Watched.Movie.mkv"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
+
     def test_remove_torrent_by_file_path_rejects_partial_filename_match(self):
         torrent = self._rpc_torrent_for_path(123, "Movie.mkv")
         self.cleanup.transmission.get_torrents.return_value = [torrent]
