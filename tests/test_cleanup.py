@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 import sys
 import os
 import tempfile
@@ -780,25 +781,47 @@ class TestMediaCleanup(unittest.TestCase):
         mock_remove_torrent.assert_not_called()
         mock_remove_watchlist.assert_not_called()
 
+    @staticmethod
+    def _rpc_torrent_for_path(torrent_id, path, rate=0):
+        return RpcTorrent(fields={
+            "id": torrent_id,
+            "name": "Test.Torrent",
+            "downloadDir": "/media/downloads/sonarr",
+            "labels": ["sonarr"],
+            "rateDownload": rate,
+            "status": 6,
+            "files": [{"name": path, "bytesCompleted": 41, "length": 41}],
+            "wanted": [1],
+            "priorities": [0],
+        })
+
     def test_remove_torrent_by_file_path(self):
-        """Test removing torrent by file path."""
-        mock_torrent = MagicMock()
-        mock_torrent.id = 123
-        mock_torrent.name = "Test.Torrent"
-        mock_torrent.download_dir = "/media/downloads/sonarr"
-        mock_torrent.rate_download = 0
-        mock_torrent.files.return_value = [{'name': 'Test.Torrent/Test.Movie.mkv'}]
-        mock_torrent.status = 6  # Seeding
+        """Use a real v7 Torrent and File rather than a mock of the removed API."""
+        torrent = self._rpc_torrent_for_path(123, "Test.Torrent/Test.Movie.mkv")
+        self.cleanup.transmission.get_torrents.return_value = [torrent]
+        self.assertTrue(self.cleanup.remove_torrent_by_file_path("/downloads/Test.Torrent/Test.Movie.mkv"))
+        self.cleanup.transmission.remove_torrent.assert_called_once_with(123, delete_data=True)
 
-        self.cleanup.transmission.get_torrents.return_value = [mock_torrent]
+    def test_remove_torrent_by_file_path_rejects_partial_filename_match(self):
+        torrent = self._rpc_torrent_for_path(123, "Movie.mkv")
+        self.cleanup.transmission.get_torrents.return_value = [torrent]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path("/downloads/Test.Movie.mkv"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
 
-        # Matches suffix
-        file_path = "/downloads/Test.Torrent/Test.Movie.mkv"
+    def test_remove_torrent_by_file_path_rejects_ambiguous_torrents(self):
+        path = "Test.Torrent/Test.Movie.mkv"
+        self.cleanup.transmission.get_torrents.return_value = [
+            self._rpc_torrent_for_path(123, path),
+            self._rpc_torrent_for_path(124, path),
+        ]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path(f"/downloads/{path}"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
 
-        result = self.cleanup.remove_torrent_by_file_path(file_path)
-
-        self.assertTrue(result)
-        self.cleanup.transmission.remove_torrent.assert_called_with(123, delete_data=True)
+    def test_remove_torrent_by_file_path_retains_active_download(self):
+        path = "Test.Torrent/Test.Movie.mkv"
+        self.cleanup.transmission.get_torrents.return_value = [self._rpc_torrent_for_path(123, path, rate=7)]
+        self.assertFalse(self.cleanup.remove_torrent_by_file_path(f"/downloads/{path}"))
+        self.cleanup.transmission.remove_torrent.assert_not_called()
 
     def test_remove_torrent_by_file_path_skips_disallowed_category(self):
         """Torrent removal should skip torrents outside the configured category allowlist."""
@@ -809,7 +832,7 @@ class TestMediaCleanup(unittest.TestCase):
         mock_torrent.name = "Readarr.Torrent"
         mock_torrent.download_dir = "/media/downloads/readarr"
         mock_torrent.rate_download = 0
-        mock_torrent.files.return_value = [{'name': 'Readarr.Torrent/Book.epub'}]
+        mock_torrent.get_files.return_value = [SimpleNamespace(name="Readarr.Torrent/Book.epub")]
 
         self.cleanup.transmission.get_torrents.return_value = [mock_torrent]
 
@@ -1396,7 +1419,7 @@ class TestMediaCleanup(unittest.TestCase):
             download_dir="/media/downloads", labels=[],
             rate_download=0, status=6,
         )
-        mock_torrent.files.return_value = [{"name": "Adult.mp4"}]
+        mock_torrent.get_files.return_value = [SimpleNamespace(name="Adult.mp4")]
         self.cleanup.transmission.get_torrents.return_value = [mock_torrent]
 
         result = self.cleanup.remove_torrent_by_file_path("/media/downloads/Adult.mp4")
