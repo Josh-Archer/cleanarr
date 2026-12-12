@@ -87,3 +87,21 @@ aws ecr describe-images \
   --query 'imageDetails[0].imageDigest' \
   --output text
 ```
+
+## Post-release CronJob check
+
+After the new `cleanarr-cronjob` image is deployed, confirm that the CronJob's
+next run actually succeeds (a green rollout does not prove the job runs):
+
+```bash
+python -m cleanarr.scripts.cronjob_check \
+  --namespace <namespace> --cronjob cleanarr-job \
+  --expect-image-tag vMAJOR.MINOR.PATCH \
+  --wait 22000      # a bit longer than the schedule interval
+```
+
+The check only runs read-only `kubectl get` calls. It decides on the first Job
+created at or after `--since` (default: now) whose image has the expected tag,
+so a run of the old image is never counted. Exit codes: `0` succeeded, `1` the
+Job failed or the CronJob is suspended, `2` no run finished before `--wait`
+expired, `3` kubectl failed. Pass `--context` to select a kube context.
