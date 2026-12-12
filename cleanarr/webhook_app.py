@@ -336,13 +336,13 @@ CLEANARR_DEFAULTS = {
     },
     'transmission': {
         'host': _get_env('CLEANARR_TRANSMISSION_HOST', default='transmission'),
-        'port': int(_get_env('CLEANARR_TRANSMISSION_PORT', default='9091')),
+        'port': _env_int('CLEANARR_TRANSMISSION_PORT', 9091),
         'username': _get_env('CLEANARR_TRANSMISSION_USERNAME'),
         'password': _get_env('CLEANARR_TRANSMISSION_PASSWORD'),
     },
     'log_file': _get_env('CLEANARR_LOG_FILE', default='/logs/plex-cleanup.log'),
     'debug': _get_env('CLEANARR_DEBUG', default='true').lower() in ('true', '1', 'yes'),
-    'stale_torrent_hours': int(_get_env('CLEANARR_STALE_TORRENT_HOURS', default='8')),
+    'stale_torrent_hours': _env_int('CLEANARR_STALE_TORRENT_HOURS', 8),
     'dry_run': _get_env('CLEANARR_DRY_RUN', default='false').lower() in ('true', '1', 'yes'),
     'dry_run_report_dir': _get_env('CLEANARR_DRY_RUN_REPORT_DIR', default=DEFAULT_DRY_RUN_REPORT_DIR),
 }
@@ -353,8 +353,8 @@ NTFY_BASEURL = (os.environ.get('CLEANARR_NTFY_BASEURL') or os.environ.get('CLEAN
 NTFY_TOPIC = os.environ.get('CLEANARR_NTFY_TOPIC') or os.environ.get('NTFY_TOPIC', '')
 NTFY_URL = os.environ.get('NTFY_URL') or (f"{NTFY_BASEURL}/{NTFY_TOPIC}" if NTFY_TOPIC else NTFY_BASEURL)
 NTFY_TOKEN = os.environ.get('CLEANARR_NTFY_TOKEN') or os.environ.get('NTFY_TOKEN')
-NTFY_HEALTH_INTERVAL = int(os.environ.get('NTFY_HEALTH_INTERVAL', '60'))
-NTFY_COOLDOWN = int(os.environ.get('NTFY_COOLDOWN', '3600'))
+NTFY_HEALTH_INTERVAL = _env_int('NTFY_HEALTH_INTERVAL', 60)
+NTFY_COOLDOWN = _env_int('NTFY_COOLDOWN', 3600)
 
 # Target Plex configuration for cross-instance sync
 TARGET_PLEX_BASEURL = os.environ.get('TARGET_PLEX_BASEURL')
@@ -363,7 +363,7 @@ TARGET_PLEX_USER_TOKENS_JSON = os.environ.get('TARGET_PLEX_USER_TOKENS_JSON', ''
 PLEX_SYNC_REQUIRE_USER_MATCH = os.environ.get('PLEX_SYNC_REQUIRE_USER_MATCH', 'true').lower() in ('1', 'true', 'yes')
 STRICT_MONOTONIC_WATCH_SYNC = os.environ.get('PLEX_SYNC_STRICT_MONOTONIC', 'true').lower() in ('1', 'true', 'yes')
 SYNC_PROGRESS_EVENTS = os.environ.get('PLEX_SYNC_PROGRESS_EVENTS', 'false').lower() in ('1', 'true', 'yes')
-SYNC_PROGRESS_MIN_ADVANCE_MS = int(os.environ.get('PLEX_SYNC_PROGRESS_MIN_ADVANCE_MS', '15000'))
+SYNC_PROGRESS_MIN_ADVANCE_MS = _env_int('PLEX_SYNC_PROGRESS_MIN_ADVANCE_MS', 15000)
 WEBHOOK_SECRET = os.environ.get('WEBHOOK_SECRET')
 WEBHOOK_SECRET_PREVIOUS = os.environ.get('WEBHOOK_SECRET_PREVIOUS')
 JELLYFIN_WEBHOOK_SECRET = os.environ.get('JELLYFIN_WEBHOOK_SECRET')
