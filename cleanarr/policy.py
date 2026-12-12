@@ -471,6 +471,64 @@ def repeated_io_error_disposition(*, count, threshold, active, dry_run) -> str:
     return "remove"
 
 
+# Absolute epoch values at least this large are milliseconds. 10**11 seconds
+# is year 5138, so a live Seerr timestamp above the cutoff is millis.
+_EPOCH_MILLIS_THRESHOLD = 10**11
+_SEERR_CLOCK_SKEW_SECONDS = 3600
+
+
+def _coerce_seerr_window_days(window_days: object) -> int | None:
+    """Return the window length in days.
+
+    None means an unlimited window. Non-numeric values raise ValueError so
+    the caller can fail closed instead of aborting evaluation.
+    """
+    if window_days is None:
+        return None
+    if isinstance(window_days, bool):
+        raise ValueError("window_days must be numeric")
+    try:
+        return int(window_days)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("window_days must be numeric") from exc
+
+
+def _datetime_from_epoch(value: int | float) -> datetime:
+    try:
+        timestamp = float(value)
+        if timestamp != timestamp or timestamp in (float("inf"), float("-inf")):
+            raise ValueError("epoch out of range")
+        if abs(timestamp) >= _EPOCH_MILLIS_THRESHOLD:
+            timestamp /= 1000.0
+        return datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise ValueError("epoch out of range") from exc
+
+
+def _parse_seerr_created_at(created_at_raw: object) -> datetime:
+    """Parse createdAt as an aware UTC datetime.
+
+    Accepts epoch seconds, epoch milliseconds, and ISO-8601 strings with a
+    Z or numeric offset. Raises ValueError when the value cannot be parsed.
+    """
+    if isinstance(created_at_raw, bool):
+        raise ValueError("unparseable createdAt")
+    if isinstance(created_at_raw, (int, float)):
+        return _datetime_from_epoch(created_at_raw)
+    if isinstance(created_at_raw, str):
+        raw_str = created_at_raw.strip()
+        if raw_str.endswith("Z"):
+            raw_str = raw_str[:-1] + "+00:00"
+        try:
+            created_dt = datetime.fromisoformat(raw_str)
+        except ValueError as exc:
+            raise ValueError("unparseable createdAt") from exc
+        if created_dt.tzinfo is None:
+            return created_dt.replace(tzinfo=timezone.utc)
+        return created_dt
+    raise ValueError("unparseable createdAt")
+
+
 def is_seerr_request_eligible(
     request: dict,
     *,
@@ -481,6 +539,10 @@ def is_seerr_request_eligible(
     """Check if a Seerr request protects media.
 
     Returns (is_eligible: bool, reason_detail: str).
+
+    Missing createdAt still protects the request. An unparseable createdAt or
+    a non-numeric window_days fails closed so a bad payload cannot drop the
+    deletion protection window.
     """
     if not isinstance(request, dict):
         return False, "invalid_request"
@@ -520,28 +582,39 @@ def is_seerr_request_eligible(
             return True, f"protected_user:{candidate}"
 
     # 2. Window days check
-    if window_days is None or int(window_days) <= 0:
+    try:
+        parsed_window = _coerce_seerr_window_days(window_days)
+    except ValueError:
+        logger.warning(
+            f"Invalid Seerr protection window_days {window_days!r}; failing closed"
+        )
+        return True, "protected_invalid_window_days"
+
+    if parsed_window is None or parsed_window <= 0:
         return True, f"unlimited_window_by_{requester_display}"
 
     created_at_raw = request.get("createdAt")
-    if not created_at_raw:
+    # Epoch 0 is 1970-01-01. Only None and blank strings count as missing.
+    if created_at_raw is None or (isinstance(created_at_raw, str) and not created_at_raw.strip()):
         return True, f"within_window:active_by_{requester_display}"
 
     try:
-        raw_str = str(created_at_raw).strip()
-        if raw_str.endswith("Z"):
-            raw_str = raw_str[:-1] + "+00:00"
-        created_dt = datetime.fromisoformat(raw_str)
-        if created_dt.tzinfo is None:
-            created_dt = created_dt.replace(tzinfo=timezone.utc)
-        current_time = now or datetime.now(timezone.utc)
-        age_seconds = (current_time - created_dt).total_seconds()
-        # Allow minor clock skew up to 1 hour
-        if -3600 <= age_seconds <= float(window_days) * 86400.0:
-            age_days = max(0, int(age_seconds / 86400.0))
-            return True, f"within_window:{age_days}d_by_{requester_display}"
-    except Exception:
-        pass
+        created_dt = _parse_seerr_created_at(created_at_raw)
+    except ValueError:
+        request_id = request.get("id")
+        logger.warning(
+            f"Unparseable Seerr createdAt for request id={request_id!r}; failing closed"
+        )
+        return True, "protected_unparseable_created_at"
+
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    age_seconds = (current_time - created_dt).total_seconds()
+    # Allow minor clock skew up to 1 hour.
+    if -_SEERR_CLOCK_SKEW_SECONDS <= age_seconds <= float(parsed_window) * 86400.0:
+        age_days = max(0, int(age_seconds / 86400.0))
+        return True, f"within_window:{age_days}d_by_{requester_display}"
 
     return False, "outside_window_or_unprotected"
 
