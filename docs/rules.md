@@ -48,7 +48,7 @@ Missing age, rating, watch, request, or disk evidence does not match. A conditio
 - `all` (default): every condition must match. The report reason lists the failing conditions, or all of them when the rule matches.
 - `any`: one condition must match. The report reason lists the matching conditions, or all of them when none match.
 
-Limits: 128 rules, 32 conditions per rule. Unknown keys, unknown types, and unknown policy names are schema errors. They are not silently ignored. Policy aliases such as `all` and `primary-only` are accepted and stored in canonical form (`require_all_users`, `primary_user_only`).
+Limits: 128 rules, 32 conditions per rule. Numeric values must be finite: `NaN` and `Infinity` are schema errors, and non-finite fact values are treated as missing. Unknown keys, unknown types, and unknown policy names are schema errors. They are not silently ignored. Policy aliases such as `all` and `primary-only` are accepted and stored in canonical form (`require_all_users`, `primary_user_only`).
 
 ## Schema version 1
 

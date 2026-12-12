@@ -767,3 +767,60 @@ def _fenced_json(text, name):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+from cleanarr.rules import parse_ruleset  # noqa: E402
+
+
+class NonFiniteNumberTests(unittest.TestCase):
+    """inf/NaN must never turn into a delete decision (issue #117)."""
+
+    NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    @staticmethod
+    def _ruleset(condition):
+        return {"rules": [{"id": "r", "name": "r", "priority": 1, "action": "delete", "conditions": [condition]}]}
+
+    def _decision(self, condition, fact):
+        report = evaluate_rules_dry_run([fact], self._ruleset(condition), now=self.NOW)
+        return report["items"][0]["decision"]
+
+    def test_schema_rejects_non_finite_values(self):
+        bad = [
+            {"type": "disk", "op": "free_gb_below", "value": float("inf")},
+            {"type": "disk", "op": "free_gb_below", "value": float("nan")},
+            {"type": "age", "field": "added", "op": "older_than", "days": float("nan")},
+            {"type": "age", "field": "added", "op": "older_than", "days": float("inf")},
+            {"type": "rating", "source": "imdb", "op": "lt", "value": float("inf")},
+        ]
+        for condition in bad:
+            with self.subTest(condition=condition):
+                with self.assertRaises(RuleSchemaError):
+                    parse_ruleset(self._ruleset(condition))
+
+    def test_schema_rejects_json_infinity_literal(self):
+        text = '{"rules":[{"id":"r","name":"r","priority":1,"action":"delete","conditions":[{"type":"disk","op":"free_gb_below","value":Infinity}]}]}'
+        with self.assertRaises(RuleSchemaError):
+            load_ruleset(text)
+
+    def test_non_finite_age_fact_is_missing_not_old(self):
+        condition = {"type": "age", "field": "added", "op": "older_than", "days": 0}
+        for value in (float("inf"), "inf", "nan", float("nan")):
+            with self.subTest(value=value):
+                fact = {"media_type": "movie", "title": "x", "age_days": {"added": value}}
+                self.assertEqual(self._decision(condition, fact), "no_match")
+
+    def test_non_finite_rating_fact_is_missing(self):
+        condition = {"type": "rating", "source": "imdb", "op": "gt", "value": 1}
+        fact = {"media_type": "movie", "title": "x", "ratings": {"imdb": "inf"}}
+        self.assertEqual(self._decision(condition, fact), "no_match")
+
+    def test_disk_normalize_drops_non_finite_entries(self):
+        from cleanarr.disk import normalize_diskspace
+
+        payload = [
+            {"path": "/a", "freeSpace": float("inf"), "totalSpace": 10},
+            {"path": "/b", "freeSpace": float("nan")},
+            {"path": "/c", "freeSpace": 5, "totalSpace": float("inf")},
+        ]
+        self.assertEqual(normalize_diskspace(payload), [{"path": "/c", "free_bytes": 5}])
