@@ -1,0 +1,79 @@
+import importlib
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if repo_root not in sys.path:
+    sys.path.append(repo_root)
+
+os.environ.setdefault('CLEANARR_LOG_FILE', os.path.join(tempfile.gettempdir(), 'cleanarr_test.log'))
+
+VARS = {
+    "CLEANARR_TRANSMISSION_PORT": ("transmission", "port", 9091),
+    "CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS": ("transmission", "rpc_timeout_seconds", 90),
+    "CLEANARR_STALE_TORRENT_HOURS": (None, "stale_torrent_hours", 8),
+    "CLEANARR_TRANSMISSION_IO_ERROR_THRESHOLD": (None, "transmission_io_error_threshold", 3),
+    "CLEANARR_GRACE_DAYS": (None, "grace_days", 0),
+    "CLEANARR_SEERR_WINDOW_DAYS": ("seerr", "window_days", 30),
+}
+# Every env name the CONFIG reads for these settings, cleared so the host env
+# cannot leak into the defaults under test.
+ALL_KEYS = list(VARS) + [
+    "CLEANARR_SEERR_REQUEST_WINDOW_DAYS",
+    "CLEANARR_OVERSEERR_WINDOW_DAYS",
+]
+
+
+def _load():
+    sys.modules.pop("cleanarr.cleanup", None)
+    return importlib.import_module("cleanarr.cleanup")
+
+
+class CleanupEnvIntTests(unittest.TestCase):
+    def setUp(self):
+        self.original = sys.modules.get("cleanarr.cleanup")
+        cleared = {k: v for k, v in os.environ.items() if k not in ALL_KEYS}
+        patcher = mock.patch.dict(os.environ, cleared, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self.original is not None:
+            sys.modules["cleanarr.cleanup"] = self.original
+            import cleanarr
+            cleanarr.cleanup = self.original
+        else:
+            sys.modules.pop("cleanarr.cleanup", None)
+            _load()
+
+    def test_non_numeric_falls_back_to_default(self):
+        for name, (section, key, default) in VARS.items():
+            with self.subTest(name=name):
+                with mock.patch.dict(os.environ, {name: "abc"}):
+                    mod = _load()
+                    cfg = mod.CONFIG[section] if section else mod.CONFIG
+                    self.assertEqual(cfg[key], default)
+
+    def test_unset_uses_default(self):
+        mod = _load()
+        for name, (section, key, default) in VARS.items():
+            with self.subTest(name=name):
+                cfg = mod.CONFIG[section] if section else mod.CONFIG
+                self.assertEqual(cfg[key], default)
+
+    def test_valid_values_still_parse(self):
+        with mock.patch.dict(os.environ, {
+            "CLEANARR_TRANSMISSION_PORT": "1234",
+            "CLEANARR_GRACE_DAYS": "-5",
+        }):
+            mod = _load()
+            self.assertEqual(mod.CONFIG["transmission"]["port"], 1234)
+            self.assertEqual(mod.CONFIG["grace_days"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
