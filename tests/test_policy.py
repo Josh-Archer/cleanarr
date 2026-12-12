@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -13,12 +14,14 @@ if repo_root not in sys.path:
 os.environ["CLEANARR_LOG_FILE"] = os.path.join(tempfile.gettempdir(), "cleanarr_policy_test.log")
 
 from cleanarr import cleanup as cleanarr  # noqa: E402
+from cleanarr import policy as policy_mod  # noqa: E402
 from cleanarr import webhook_app  # noqa: E402
 from cleanarr.policy import (  # noqa: E402
     collect_watch_ahead_candidates,
     decide_exact_item_delete,
     household_policy_allows_delete,
     ids_include_any_label,
+    is_seerr_request_eligible,
     protected_ids_from_tags,
     repeated_io_error_disposition,
     torrent_cleanup_decision,
@@ -360,3 +363,157 @@ class TestDecideTaggedUserDelete(unittest.TestCase):
     def test_protected_labels_are_not_users(self):
         from cleanarr.policy import decide_tagged_user_delete
         self.assertFalse(decide_tagged_user_delete(["safe", "kids"], {"safe": True, "kids": True}).allowed)
+
+
+# Fixed clock so window and skew boundaries do not depend on the test runtime.
+_SEERR_NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _iso(moment):
+    return moment.isoformat()
+
+
+class TestSeerrRequestProtectionWindow(unittest.TestCase):
+    def _eligible(self, created_at, *, window_days=7, request_id=7, **extra):
+        request = {"id": request_id, "status": 2, "createdAt": created_at}
+        request.update(extra)
+        return is_seerr_request_eligible(request, window_days=window_days, now=_SEERR_NOW)
+
+    def test_malformed_created_at_fails_closed(self):
+        secret = "seerr-api-key-do-not-log"
+        messages = []
+        sink_id = policy_mod.logger.add(
+            lambda message: messages.append(message.record["message"]),
+            level="WARNING",
+        )
+        try:
+            eligible, reason = self._eligible(
+                "not-a-date",
+                request_id=42,
+                apikey=secret,
+            )
+            unexpected, unexpected_reason = self._eligible("2024-13-40T00:00:00Z", request_id=43)
+        finally:
+            policy_mod.logger.remove(sink_id)
+
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "protected_unparseable_created_at")
+        self.assertTrue(unexpected)
+        self.assertEqual(unexpected_reason, "protected_unparseable_created_at")
+        warning = " ".join(messages)
+        self.assertIn("42", warning)
+        self.assertIn("43", warning)
+        self.assertNotIn(secret, warning)
+
+    def test_epoch_seconds_and_millis_honor_the_window(self):
+        inside = _SEERR_NOW - timedelta(days=2)
+        outside = _SEERR_NOW - timedelta(days=40)
+        inside_s = int(inside.timestamp())
+        inside_ms = int(inside.timestamp() * 1000)
+        outside_s = int(outside.timestamp())
+        outside_ms = int(outside.timestamp() * 1000)
+
+        eligible, reason = self._eligible(inside_s)
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:2d_by_unknown")
+
+        eligible, reason = self._eligible(inside_ms)
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:2d_by_unknown")
+
+        eligible, reason = self._eligible(outside_s)
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
+
+        eligible, reason = self._eligible(outside_ms)
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
+
+        # Epoch 0 is 1970-01-01, not a missing timestamp.
+        eligible, reason = self._eligible(0)
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
+
+    def test_missing_created_at_stays_protected(self):
+        for created_at in (None, "", "   "):
+            eligible, reason = self._eligible(created_at)
+            self.assertTrue(eligible, msg=repr(created_at))
+            self.assertEqual(reason, "within_window:active_by_unknown", msg=repr(created_at))
+
+        eligible, reason = is_seerr_request_eligible(
+            {"id": 7, "status": 2},
+            window_days=7,
+            now=_SEERR_NOW,
+        )
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:active_by_unknown")
+
+    def test_bad_window_days_fails_closed(self):
+        created_at = _iso(_SEERR_NOW - timedelta(days=1))
+        for window_days in ("nope", "7.5", {"days": 7}):
+            eligible, reason = self._eligible(created_at, window_days=window_days)
+            self.assertTrue(eligible, msg=repr(window_days))
+            self.assertEqual(reason, "protected_invalid_window_days", msg=repr(window_days))
+
+        # Numeric values keep the previous meaning, including string integers.
+        eligible, reason = self._eligible(created_at, window_days="7")
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:1d_by_unknown")
+
+        eligible, _ = self._eligible(created_at, window_days=7.0)
+        self.assertTrue(eligible)
+
+        old = _iso(_SEERR_NOW - timedelta(days=40))
+        eligible, reason = self._eligible(old, window_days=0)
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "unlimited_window_by_unknown")
+
+        eligible, reason = self._eligible(old, window_days=None)
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "unlimited_window_by_unknown")
+
+    def test_window_and_skew_boundaries_for_valid_timestamps(self):
+        window = timedelta(days=7)
+        on_window = _SEERR_NOW - window
+        past_window = _SEERR_NOW - window - timedelta(seconds=1)
+        on_skew = _SEERR_NOW + timedelta(hours=1)
+        past_skew = _SEERR_NOW + timedelta(hours=1, seconds=1)
+
+        eligible, reason = self._eligible(_iso(on_window))
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:7d_by_unknown")
+
+        eligible, reason = self._eligible(_iso(past_window))
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
+
+        eligible, reason = self._eligible(_iso(on_skew))
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:0d_by_unknown")
+
+        eligible, reason = self._eligible(_iso(past_skew))
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
+
+        recent = _SEERR_NOW - timedelta(days=1)
+        zulu = recent.isoformat().replace("+00:00", "Z")
+        eligible, reason = self._eligible(zulu)
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:1d_by_unknown")
+
+        # Same instant written with a numeric offset must stay inside the window.
+        # Ignoring the offset would push this one second past the window.
+        offset = timezone(timedelta(hours=-5))
+        almost_expired = (_SEERR_NOW - timedelta(days=6, hours=19, seconds=1)).astimezone(offset)
+        eligible, reason = self._eligible(almost_expired.isoformat())
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:6d_by_unknown")
+
+        inside = _iso(_SEERR_NOW - timedelta(days=3))
+        outside = _iso(_SEERR_NOW - timedelta(days=15))
+        eligible, reason = self._eligible(inside)
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "within_window:3d_by_unknown")
+        eligible, reason = self._eligible(outside)
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
