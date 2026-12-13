@@ -210,7 +210,7 @@ The full configuration contract is documented in [docs/configuration.md](./docs/
 | `CLEANARR_SEERR_APIKEY` | unset | Overseerr / Jellyseerr API key (`X-Api-Key`). Redacted in logs and reports. |
 | `CLEANARR_SEERR_WINDOW_DAYS` | `30` | Request protection window in days. Media requested within this window is protected from deletion. |
 | `CLEANARR_SEERR_PROTECTED_USERS` | unset | Comma-separated Seerr usernames or display names whose requested media is protected indefinitely, even outside the window. |
-| `CLEANARR_RULES_JSON` / `CLEANARR_RULES_FILE` | unset | Optional declarative cleanup rules for dry-run evaluation. Unset uses built-in rules that express today's protections and household policy. See [docs/rules.md](docs/rules.md). Evaluation does not delete. |
+| `CLEANARR_RULES_JSON` / `CLEANARR_RULES_FILE` | unset | Optional declarative cleanup rules for dry-run evaluation. When either is set, the scheduled cleanup job writes a rule dry-run report (`cleanarr-rule-dry-run-report.json` / `.md`) to `CLEANARR_DRY_RUN_REPORT_DIR` on every run, including live runs. Unset writes no rule report. See [docs/rules.md](docs/rules.md). Evaluation does not delete. |
 
 ### Transmission Flags
 

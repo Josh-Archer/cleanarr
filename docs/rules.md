@@ -4,6 +4,8 @@ Cleanarr can evaluate a declarative ruleset and report what each rule would do. 
 
 Live scheduled jobs and webhooks still delete through those same policy helpers directly. A ruleset does not change that path. Grace period and Leaving Soon still apply only after the runtime has already decided to delete.
 
+The scheduled cleanup job writes this report on every run once a ruleset is configured. See [Report from the cleanup job](#report-from-the-cleanup-job).
+
 Use this when you want Maintainerr-style composition: tags, who watched, age, ratings, request source, and disk free space, checked before any delete.
 
 ## Load a ruleset
@@ -27,7 +29,24 @@ write_rule_dry_run_artifacts(report, report_dir="/logs/dry-run-reports")
 | `CLEANARR_RULES_JSON` | unset | Inline ruleset JSON. Used when set, including when a file is also set. |
 | `CLEANARR_RULES_FILE` | unset | Path to a ruleset JSON file. |
 
-`ruleset_from_env` reads those variables. When both are unset it builds `default_ruleset()` (stock behavior) or `default_ruleset_from_config(settings)` when a CONFIG-shaped mapping is passed. The cleanup process does not read these variables on its own.
+`ruleset_from_env` reads those variables. When both are unset it builds `default_ruleset()` (stock behavior) or `default_ruleset_from_config(settings)` when a CONFIG-shaped mapping is passed.
+
+## Report from the cleanup job
+
+Set `CLEANARR_RULES_JSON` or `CLEANARR_RULES_FILE` on the cleanup job and each run evaluates the ruleset and writes the [dry-run report](#dry-run-report) to `CLEANARR_DRY_RUN_REPORT_DIR`. With both unset the job does nothing new.
+
+The report is dry-run in every mode, including a live run (`CLEANARR_DRY_RUN=false`). The job never reads it back: what gets deleted is decided by the same policy helpers as before, with or without a ruleset.
+
+- Items are the watched movies matched in Radarr and the watched or watched-ahead episodes matched in Sonarr during that run. Each item appears once. Unwatched library items and Lidarr tracks are not included.
+- Free space is fetched once, after cleanup has finished, and only when the ruleset has a `disk` condition. Seerr requests are loaded only for a `request` condition and only when Seerr protection is enabled.
+- `added` is the date the file was imported, or the date a movie was added to Radarr when it has no file date. Episodes also carry `aired`. Ratings come from Radarr (`imdb`, `tmdb`, `rt`). Episodes have no ratings.
+- An invalid ruleset, an unreadable ruleset file, or an evaluation error is logged as `Rule dry-run report skipped` and no report is written. The run's outcome and exit code do not change.
+
+The job logs one line with the counts, and the same line is added to the ntfy summary when one is sent:
+
+```text
+Rule dry-run report (nothing is deleted by rules) | ruleset=disk-pressure-tiers items=12 would_delete=3 would_leave_soon=2 would_keep=1 no_match=6 errors=0
+```
 
 ## How a ruleset is evaluated
 

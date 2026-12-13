@@ -40,7 +40,7 @@ Optional variables:
 - `CLEANARR_MULTI_USER_DELETE_POLICY` for household-safe deletion (see below)
 - `CLEANARR_HOUSEHOLD_USERS` optional comma-separated Plex/Jellyfin usernames that form the household
 - `CLEANARR_PRIMARY_USER` username used when policy is `primary_user_only`
-- `CLEANARR_RULES_JSON` / `CLEANARR_RULES_FILE` optional declarative ruleset for dry-run evaluation (see [Rule-based cleanup policies](rules.md)). Unset uses the built-in rules that express today's protections and household policy. These variables do not change live deletes.
+- `CLEANARR_RULES_JSON` / `CLEANARR_RULES_FILE` optional declarative ruleset for dry-run evaluation (see [Rule-based cleanup policies](rules.md)). When either is set, the scheduled cleanup job writes `cleanarr-rule-dry-run-report.json` and `.md` to `CLEANARR_DRY_RUN_REPORT_DIR` on every run, including live runs. Unset writes no rule report. These variables do not change live deletes.
 
 ## Household multi-user delete policy (issue #20)
 

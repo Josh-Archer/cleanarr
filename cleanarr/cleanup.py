@@ -34,7 +34,7 @@ from cleanarr.adapters.jellyfin import JellyfinMediaSource
 from cleanarr.adapters.plex import PlexMediaSource
 from cleanarr.adapters.seerr import SeerrClient
 from cleanarr.adapters.servarr import ServarrClient
-from cleanarr.disk import fetch_disk_facts
+from cleanarr.disk import attach_disk_facts, fetch_disk_facts
 from cleanarr.adapters.transmission import (
     TransmissionClientAdapter,
     get_torrent_category as _get_torrent_category,
@@ -63,6 +63,11 @@ from cleanarr.policy import (
     user_tags_from_ids,
 )
 from cleanarr.reporting import DecisionReporter, DryRunReportCollector
+from cleanarr.rules import (
+    evaluate_rules_dry_run,
+    ruleset_from_env,
+    write_rule_dry_run_artifacts,
+)
 from loguru import logger
 
 # Run outcome taxonomy: full success vs partial failure vs aborted.
@@ -323,6 +328,30 @@ IO_ERROR_PATTERNS = (
 )
 
 
+def _rules_configured():
+    """True when the operator set a ruleset for the rule dry-run report."""
+    return any(
+        (os.environ.get(name) or "").strip()
+        for name in ("CLEANARR_RULES_JSON", "CLEANARR_RULES_FILE")
+    )
+
+
+_RULE_RATING_SOURCES = {"imdb": "imdb", "tmdb": "tmdb", "rottenTomatoes": "rt"}
+
+
+def _rule_ratings(arr_item):
+    """Radarr ``ratings`` as the ``{imdb, tmdb, rt}`` map the rating condition reads."""
+    ratings = {}
+    raw = arr_item.get("ratings")
+    if not isinstance(raw, dict):
+        return ratings
+    for source, name in _RULE_RATING_SOURCES.items():
+        value = (raw.get(source) or {}).get("value") if isinstance(raw.get(source), dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            ratings[name] = value
+    return ratings
+
+
 def _resolve_household_members(user_tags, watched_by, household_users=None):
     """Resolve household members, reading CONFIG when the roster is omitted."""
     if household_users is None:
@@ -554,6 +583,11 @@ class MediaCleanup:
         )
         self._seerr_cache = None
         self._seerr_error = None
+        # Rule dry-run report (CLEANARR_RULES_JSON / CLEANARR_RULES_FILE). Facts
+        # are collected while candidates are processed and evaluated once at
+        # the end of the run. They never feed a delete decision.
+        self._rule_dry_run_enabled = _rules_configured()
+        self._rule_facts = {}
 
     @property
     def transmission_io(self):
@@ -1058,6 +1092,142 @@ class MediaCleanup:
         )
         return paths
 
+    def _collect_rule_fact(
+        self,
+        media_type,
+        title,
+        media_item,
+        arr_item,
+        arr_tags,
+        tag_ids,
+        *,
+        episode_item=None,
+        users_ahead=None,
+    ):
+        """Remember one matched candidate for the rule dry-run report.
+
+        Does nothing unless a ruleset is configured. Reporting only: it returns
+        nothing, calls no service, and swallows its own errors, so it cannot
+        change what the caller deletes.
+        """
+        if not getattr(self, "_rule_dry_run_enabled", False):
+            return
+        try:
+            media_item = media_item or {}
+            arr_item = arr_item or {}
+            tag_ids = set(tag_ids or [])
+            subject = episode_item if episode_item is not None else arr_item
+            media_id = subject.get("id")
+            key = (media_type, media_id if media_id is not None else title)
+            fact = self._rule_facts.get(key)
+            if fact is None:
+                fact = {
+                    "media_type": media_type,
+                    "title": title,
+                    "tags": [
+                        _normalize_tag_label(tag.get("label"))
+                        for tag in arr_tags or []
+                        if tag.get("id") in tag_ids
+                    ],
+                    "user_tags": self.get_user_tags(arr_tags, tag_ids),
+                    "exclusion_tags": sorted(self.exclusion_tags),
+                    "watched_by": {},
+                    "primary_user": CONFIG.get("primary_user") or "",
+                    "arr_item": arr_item,
+                }
+                if media_id is not None:
+                    fact["media_id"] = media_id
+                household = sorted(CONFIG.get("household_users") or ())
+                if household:
+                    fact["household_users"] = household
+                if episode_item is not None:
+                    fact["episode_item"] = episode_item
+                added_at = (subject.get("movieFile") or subject.get("episodeFile") or {}).get("dateAdded")
+                if not added_at and episode_item is None:
+                    added_at = arr_item.get("added")
+                if added_at:
+                    fact["added_at"] = added_at
+                aired_at = subject.get("airDateUtc") if episode_item is not None else None
+                if aired_at:
+                    fact["aired_at"] = aired_at
+                ratings = _rule_ratings(arr_item) if episode_item is None else {}
+                if ratings:
+                    fact["ratings"] = ratings
+                self._rule_facts[key] = fact
+            watched_by = media_item.get("watched_by")
+            if watched_by:
+                fact["watched_by"] = dict(watched_by)
+            if users_ahead:
+                fact["users_ahead"] = sorted(users_ahead)
+        except Exception as exc:
+            logger.warning(f"Rule dry-run fact skipped for {title}: {exc}")
+
+    def _rule_seerr_facts(self):
+        """Seerr request facts for the rule report, without touching the run outcome."""
+        seerr_cfg = CONFIG.get("seerr") or {}
+        if not seerr_cfg.get("enabled"):
+            return {}
+        if self._seerr_cache is not None:
+            return {"requests": self._seerr_cache}
+        if self._seerr_error is not None:
+            return {"requests_unavailable": True}
+        try:
+            return {"requests": self.seerr_client.get_all_requests()}
+        except Exception as exc:
+            logger.warning(f"Rule dry-run report could not load Seerr requests: {exc}")
+            return {"requests_unavailable": True}
+
+    def _write_rule_dry_run_report(self):
+        """Evaluate the configured ruleset against this run's candidates and write the report.
+
+        Runs after all cleanup work. The report is dry-run only in every mode:
+        it is never consulted for a delete, and a ruleset or evaluation error
+        is logged without changing the run outcome. Returns a summary line, or
+        None when no ruleset is configured.
+        """
+        if not getattr(self, "_rule_dry_run_enabled", False):
+            return None
+        try:
+            ruleset = ruleset_from_env()
+            condition_types = {
+                condition.get("type")
+                for rule in ruleset.get("rules") or []
+                for condition in rule.get("conditions") or []
+            }
+            disk_facts = self.get_disk_facts() if "disk" in condition_types else None
+            seerr_facts = self._rule_seerr_facts() if "request" in condition_types else {}
+            facts = []
+            for fact in self._rule_facts.values():
+                fact = {**fact, **seerr_facts}
+                if disk_facts is not None:
+                    fact = attach_disk_facts(fact, disk_facts)
+                facts.append(fact)
+            report = evaluate_rules_dry_run(facts, ruleset, component="cleanup")
+            summary = report.get("summary") or {}
+            counts = (
+                f"ruleset={(report.get('ruleset') or {}).get('name')} "
+                f"items={summary.get('items', 0)} "
+                f"would_delete={summary.get('would_delete', 0)} "
+                f"would_leave_soon={summary.get('would_leave_soon', 0)} "
+                f"would_keep={summary.get('would_keep', 0)} "
+                f"no_match={summary.get('no_match', 0)} "
+                f"errors={summary.get('errors', 0)}"
+            )
+            logger.info(f"Rule dry-run report (nothing is deleted by rules) | {counts}")
+            report_dir = CONFIG.get("dry_run_report_dir") or "/logs/dry-run-reports"
+            paths = write_rule_dry_run_artifacts(report, report_dir=report_dir)
+            if not paths:
+                logger.warning("Rule dry-run report artifacts were not written")
+                return f"Rule dry-run report: {counts} (artifacts not written)"
+            logger.info(
+                "Wrote rule dry-run report artifacts: "
+                f"json={paths.get('json')} markdown={paths.get('markdown')}"
+            )
+            return f"Rule dry-run report: {counts} json={paths.get('json')}"
+        except Exception as exc:
+            logger.error(f"Rule dry-run report skipped: {exc}")
+            return f"Rule dry-run report skipped: {exc}"
+
     def _flush_run_summary(self):
         lines = [
             self._outcome_status_line(),
@@ -1080,6 +1250,10 @@ class MediaCleanup:
         if dry_run_paths:
             lines.append(f"Dry-run report JSON: {dry_run_paths.get('json')}")
             lines.append(f"Dry-run report Markdown: {dry_run_paths.get('markdown')}")
+
+        rule_line = self._write_rule_dry_run_report()
+        if rule_line:
+            lines.append(rule_line)
 
         deletion_count = (
             len(self.run_summary.get("tv_deletions", []))
@@ -2583,6 +2757,16 @@ class MediaCleanup:
                 plex_ep = show_season_ep_map[show_title][season].get(epnum)
                 file_path = plex_ep["file"] if plex_ep else None
                 episode_tag_ids = set(ep_obj.get("tags") or [])
+                self._collect_rule_fact(
+                    "episode",
+                    episode_label,
+                    plex_ep,
+                    series,
+                    sonarr_tags,
+                    series_tag_ids | episode_tag_ids,
+                    episode_item=ep_obj,
+                    users_ahead=users_ahead,
+                )
                 if protected_tag_ids & (series_tag_ids | episode_tag_ids):
                     protected_labels = self._protected_labels_for_ids(
                         sonarr_tags,
@@ -2729,6 +2913,15 @@ class MediaCleanup:
             episode_tags = sonarr_match["episode"].get("tags") or []
             series_tag_ids = set(series_tags or [])
             episode_tag_ids = set(episode_tags)
+            self._collect_rule_fact(
+                "episode",
+                episode_label,
+                episode,
+                sonarr_match["series"],
+                sonarr_tags,
+                series_tag_ids | episode_tag_ids,
+                episode_item=sonarr_match["episode"],
+            )
             if protected_tag_ids & (series_tag_ids | episode_tag_ids):
                 protected_labels = self._protected_labels_for_ids(
                     sonarr_tags,
@@ -2907,6 +3100,14 @@ class MediaCleanup:
                     )
                 continue
             movie_tags = radarr_match["movie"].get("tags", [])
+            self._collect_rule_fact(
+                "movie",
+                f"{movie['title']} ({movie['year']})",
+                movie,
+                radarr_match["movie"],
+                radarr_tags,
+                movie_tags,
+            )
             all_protected_labels = tuple(PROTECTED_TAG_LABELS | self.exclusion_tags)
             if ids_include_any_label(radarr_tags, movie_tags, all_protected_labels):
                 protected_labels = self._protected_labels_for_ids(radarr_tags, movie_tags)
