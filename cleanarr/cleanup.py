@@ -40,6 +40,9 @@ from cleanarr.adapters.transmission import (
     get_torrent_category as _get_torrent_category,
     iter_expected_incomplete_names as _iter_expected_incomplete_names,
     normalize_incomplete_name as _normalize_incomplete_name,
+    ACTIVE_TORRENT_STATUSES,
+    QUEUED_TORRENT_STATUSES,
+    torrent_status_name,
     transmission_labels,
 )
 from cleanarr.policy import (
@@ -2583,8 +2586,16 @@ class MediaCleanup:
                     
                     # Check if torrent is queued to start downloading
                     # Status values: 0=stopped, 1=check pending, 2=checking, 3=download pending, 4=downloading, 5=seed pending, 6=seeding
-                    is_queued = torrent.status in [1, 2, 3]  # check pending, checking, download pending
-                    is_active_status = torrent.status in [4, 5, 6]  # downloading, seed pending, seeding
+                    # transmission-rpc returns a Status str enum ("seeding", ...),
+                    # not the raw int codes, so normalize before classifying.
+                    status_name = torrent_status_name(torrent)
+                    if status_name is None:
+                        logger.warning(
+                            f"Keeping torrent {torrent.name}: unrecognized status {torrent.status!r}"
+                        )
+                        continue
+                    is_queued = status_name in QUEUED_TORRENT_STATUSES
+                    is_active_status = status_name in ACTIVE_TORRENT_STATUSES
 
                     # Log torrent details for debugging
                     logger.debug(f"Torrent {torrent.name}: Age = {age}, Percent Done = {torrent.percent_done * 100:.1f}%, Download Rate = {torrent.rate_download} B/s, Status = {torrent.status}")
@@ -2594,7 +2605,7 @@ class MediaCleanup:
                         # means disposable. Require a complete, stopped torrent
                         # and an exact release-title match in the owning Arr's
                         # import history before removing its Transmission record.
-                        if not is_complete or torrent.status not in (0, "stopped") or age <= stale_threshold:
+                        if not is_complete or status_name != "stopped" or age <= stale_threshold:
                             logger.debug(
                                 f"Keeping torrent {torrent.name}: import-verified cleanup requires "
                                 "a completed, stopped torrent older than the stale threshold"
