@@ -362,6 +362,15 @@ class TestDefaultRulesMatchLegacyPolicy(unittest.TestCase):
         declined = dict(base, requests=[_movie_request(status=3)])
         self.assertEqual(_evaluate([declined], ruleset)["items"][0]["decision"], "would_delete")
 
+        # Seerr marks a request completed (5) once media is available (cleanarr#129).
+        completed = dict(base, requests=[_movie_request(status=5)])
+        completed_report = _evaluate([completed], ruleset)
+        self.assertEqual(completed_report["items"][0]["decision"], "would_keep")
+        self.assertEqual(completed_report["items"][0]["decisive_rule_id"], "protect-seerr")
+
+        failed = dict(base, requests=[_movie_request(status=4)])
+        self.assertEqual(_evaluate([failed], ruleset)["items"][0]["decision"], "would_delete")
+
         old = dict(base, requests=[_movie_request(created="2025-01-01T00:00:00Z")])
         self.assertEqual(_evaluate([old], ruleset)["items"][0]["decision"], "would_delete")
 

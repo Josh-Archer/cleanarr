@@ -146,7 +146,7 @@ Uses `decide_exact_item_delete`, `decide_tagged_user_delete`, or `household_poli
 | `window_days` | Integer greater than or equal to 0. Default `30`. `0` means no age limit, matching `is_seerr_request_eligible`. |
 | `users` | Protected requesters for `protected` and `unprotected`. Required and non-empty for `requested_by`. |
 
-`protected` matches an eligible pending or approved request for this item, inside the window or from one of `users`. `unprotected` matches only when the item was checked and no such request exists. `requested_by` matches when an eligible request was made by one of `users` (username, display name, Plex username, or email).
+`protected` matches an eligible pending, approved, or completed request for this item, inside the window or from one of `users`. `unprotected` matches only when the item was checked and no such request exists. `requested_by` matches when an eligible request was made by one of `users` (username, display name, Plex username, or email).
 
 The fact must include `arr_item` (and `episode_item` when a season filter matters) unless `requests_matched` is true. Without an identity, the condition does not match. If `requests_unavailable` is true, `protected` matches (`seerr_unreachable`) and the other two ops do not. That is the same fail-closed behavior as Seerr protection in the cleanup runtime, and it only applies when this rule is enabled.
 
@@ -289,7 +289,7 @@ Torrent label and category checks stay on `torrent_cleanup_decision`. They are n
     {
       "id": "protect-seerr",
       "name": "Keep media covered by an eligible Seerr request",
-      "description": "Keep a matching pending or approved Seerr request inside the window, or from a protected requester. Disabled unless Seerr protection is enabled. Unreachable Seerr matches this keep rule.",
+      "description": "Keep a matching pending, approved, or completed Seerr request inside the window, or from a protected requester. Disabled unless Seerr protection is enabled. Unreachable Seerr matches this keep rule.",
       "enabled": false,
       "priority": 20,
       "action": "keep",
