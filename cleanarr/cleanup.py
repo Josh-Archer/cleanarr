@@ -635,20 +635,39 @@ class MediaCleanup:
         if category == "errors":
             self._mark_partial_failure()
 
-    def _load_leaving_soon_state(self):
+    def _read_leaving_soon_state(self):
+        """Return ``(state, ok)`` for the Leaving Soon state file.
+
+        A missing file (or no configured path) is an empty, valid state. A
+        file that cannot be read or parsed, or that does not hold a JSON
+        object, returns ``({}, False)`` and records an error. Callers must not
+        write state back after a failed read: saving the empty fallback would
+        overwrite every grace clock and pending ``removed_event`` record.
+        """
         path = CONFIG.get("leaving_soon_state_file")
         if not path:
-            return {}
+            return {}, True
         try:
             with open(path, encoding="utf-8") as state_file:
                 value = json.load(state_file)
-            return value if isinstance(value, dict) else {}
         except FileNotFoundError:
-            return {}
+            return {}, True
         except Exception as exc:
             logger.error(f"Failed to load Leaving Soon state: {exc}")
             self._record_summary("errors", f"Leaving Soon state load failed: {exc}")
-            return {}
+            return {}, False
+        if not isinstance(value, dict):
+            message = (
+                "Leaving Soon state load failed: expected a JSON object, "
+                f"got {type(value).__name__}"
+            )
+            logger.error(message)
+            self._record_summary("errors", message)
+            return {}, False
+        return value, True
+
+    def _load_leaving_soon_state(self):
+        return self._read_leaving_soon_state()[0]
 
     def _save_leaving_soon_state(self, state):
         path = CONFIG.get("leaving_soon_state_file")
@@ -697,7 +716,15 @@ class MediaCleanup:
             return True
         now = datetime.now(timezone.utc)
         with _LEAVING_SOON_LOCK:
-            state = self._load_leaving_soon_state()
+            state, loaded = self._read_leaving_soon_state()
+            if not loaded:
+                # Fail closed: keep the item in grace and leave the unreadable
+                # file alone so existing grace clocks are not overwritten.
+                logger.warning(
+                    f"Keeping {title} in Leaving Soon grace: state file unreadable; "
+                    "not deleting and not rewriting state"
+                )
+                return False
             record = state.get(key)
             timestamp = record.get("first_eligible") if isinstance(record, dict) else record
             if not isinstance(timestamp, str):
@@ -728,7 +755,13 @@ class MediaCleanup:
             return
         now = datetime.now(timezone.utc).isoformat()
         with _LEAVING_SOON_LOCK:
-            state = self._load_leaving_soon_state()
+            state, loaded = self._read_leaving_soon_state()
+            if not loaded:
+                logger.error(
+                    f"Not recording removal of {title} ({key}): Leaving Soon state "
+                    "file unreadable; existing state left untouched"
+                )
+                return
             record = state.get(key)
             if isinstance(record, str):
                 record = {"first_eligible": record}
@@ -820,7 +853,10 @@ class MediaCleanup:
         if CONFIG.get("dry_run"):
             return
         with _LEAVING_SOON_LOCK:
-            state = self._load_leaving_soon_state()
+            state, loaded = self._read_leaving_soon_state()
+            if not loaded:
+                logger.warning("Skipping Leaving Soon pruning: state file unreadable; left untouched")
+                return
             retained = {
                 key: value for key, value in state.items()
                 if key in self._leaving_soon_eligible

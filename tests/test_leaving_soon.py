@@ -265,6 +265,82 @@ class TestLeavingSoonState(unittest.TestCase):
             self.assertEqual(json.load(state_file), {})
 
 
+    # --- issue #133: an unreadable state file must not be overwritten ---
+
+    def _existing_state(self):
+        return {
+            "plex:1": (datetime.now(timezone.utc) - timedelta(days=5)).isoformat(),
+            "plex:2": {
+                "first_eligible": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(),
+                "source": "removed_event",
+                "media_type": "movie",
+                "arr_id": 42,
+            },
+        }
+
+    def _write_raw(self, text):
+        with open(self.state_path, "w", encoding="utf-8") as state_file:
+            state_file.write(text)
+
+    def _read_raw(self):
+        with open(self.state_path, encoding="utf-8") as state_file:
+            return state_file.read()
+
+    def test_corrupt_state_blocks_delete_and_is_not_overwritten(self):
+        truncated = json.dumps(self._existing_state())[:40]
+        self._write_raw(truncated)
+
+        # Even an item whose clock had long expired must not delete now.
+        self.assertFalse(self.cleaner.leaving_soon_allows_delete("plex:1", "Old", 1))
+        self.assertFalse(self.cleaner.leaving_soon_allows_delete("plex:999", "New", 999))
+
+        self.assertEqual(self._read_raw(), truncated)
+        self.assertEqual(self.cleaner.run_outcome, cleanup.OUTCOME_PARTIAL_FAILURE)
+        self.assertTrue(any(
+            "Leaving Soon state load failed" in error
+            for error in self.cleaner.run_summary.get("errors", [])
+        ))
+        self.assertNotIn("plex:999", self.cleaner._leaving_soon_eligible)
+
+    def test_non_object_state_is_treated_as_unreadable(self):
+        self._write_raw("[]\n")
+        self.assertFalse(self.cleaner.leaving_soon_allows_delete("plex:999", "New", 999))
+        self.assertEqual(self._read_raw(), "[]\n")
+        self.assertTrue(any(
+            "expected a JSON object" in error
+            for error in self.cleaner.run_summary.get("errors", [])
+        ))
+
+    def test_record_removed_event_does_not_clobber_unreadable_state(self):
+        truncated = json.dumps(self._existing_state())[:40]
+        self._write_raw(truncated)
+        self.cleaner.record_removed_event("plex:3", "Removed", "movie", 7, rating_key=3)
+        self.assertEqual(self._read_raw(), truncated)
+        self.assertNotIn("plex:3", self.cleaner._leaving_soon_eligible)
+
+    def test_prune_leaves_unreadable_state_untouched(self):
+        truncated = json.dumps(self._existing_state())[:40]
+        self._write_raw(truncated)
+        # Force a clean outcome so only the read guard can stop the prune.
+        self.cleaner.run_outcome = cleanup.OUTCOME_SUCCESS
+        with patch.object(self.cleaner, "_save_leaving_soon_state") as save:
+            self.cleaner._sync_leaving_soon()
+        save.assert_not_called()
+        self.assertEqual(self._read_raw(), truncated)
+
+    def test_valid_state_keeps_other_records_when_adding_new_item(self):
+        existing = self._existing_state()
+        with open(self.state_path, "w", encoding="utf-8") as state_file:
+            json.dump(existing, state_file)
+        self.assertFalse(self.cleaner.leaving_soon_allows_delete("plex:999", "New", 999))
+        with open(self.state_path, encoding="utf-8") as state_file:
+            saved = json.load(state_file)
+        self.assertEqual(saved["plex:1"], existing["plex:1"])
+        self.assertEqual(saved["plex:2"], existing["plex:2"])
+        self.assertIn("plex:999", saved)
+        self.assertEqual(self.cleaner.run_outcome, cleanup.OUTCOME_SUCCESS)
+
+
 class TestJellyfinLeavingSoonState(unittest.TestCase):
     """Issue #75: Jellyfin mirrors the Plex Leaving Soon grace behavior."""
 
