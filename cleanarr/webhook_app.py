@@ -319,6 +319,21 @@ def household_delete_allowed(user_tags, watched_by, config=None) -> bool:
     ).allowed
 
 
+def _sanitize_stale_torrent_hours(value: int, default: int = 8) -> int:
+    max_hours = 999999999 * 24  # timedelta.max.days * 24
+    if value < 0:
+        logger.warning(
+            f"Ignoring negative CLEANARR_STALE_TORRENT_HOURS={value}; using default {default}"
+        )
+        return default
+    if value > max_hours:
+        logger.warning(
+            f"Capping oversized CLEANARR_STALE_TORRENT_HOURS={value} to {max_hours}"
+        )
+        return max_hours
+    return value
+
+
 # Mirror cleanarr.py default CONFIG values so the webhook has the same defaults when
 # instantiating MediaCleanup (these are applied only if cleanarr.CONFIG doesn't already
 # provide a value — envs will overwrite after).
@@ -343,7 +358,7 @@ CLEANARR_DEFAULTS = {
     },
     'log_file': _get_env('CLEANARR_LOG_FILE', default='/logs/plex-cleanup.log'),
     'debug': _get_env('CLEANARR_DEBUG', default='true').lower() in ('true', '1', 'yes'),
-    'stale_torrent_hours': _env_int('CLEANARR_STALE_TORRENT_HOURS', 8),
+    'stale_torrent_hours': _sanitize_stale_torrent_hours(_env_int('CLEANARR_STALE_TORRENT_HOURS', 8), 8),
     'dry_run': _get_env('CLEANARR_DRY_RUN', default='false').lower() in ('true', '1', 'yes'),
     'dry_run_report_dir': _get_env('CLEANARR_DRY_RUN_REPORT_DIR', default=DEFAULT_DRY_RUN_REPORT_DIR),
 }
