@@ -74,6 +74,26 @@ class CleanupEnvIntTests(unittest.TestCase):
             self.assertEqual(mod.CONFIG["transmission"]["port"], 1234)
             self.assertEqual(mod.CONFIG["grace_days"], 0)
 
+    def test_transmission_port_out_of_range_falls_back_to_default(self):
+        from loguru import logger
+        for bad_port in ("0", "-1", "65536", "70000"):
+            with self.subTest(port=bad_port):
+                with mock.patch.object(logger, "warning") as warn_mock:
+                    with mock.patch.dict(os.environ, {"CLEANARR_TRANSMISSION_PORT": bad_port}):
+                        mod = _load()
+                self.assertEqual(mod.CONFIG["transmission"]["port"], 9091)
+                self.assertTrue(
+                    any("CLEANARR_TRANSMISSION_PORT" in str(call.args[0]) for call in warn_mock.call_args_list if call.args),
+                    f"Expected warning for port={bad_port}, got {warn_mock.call_args_list!r}",
+                )
+
+    def test_transmission_port_boundary_values_parse(self):
+        for good_port in (1, 65535):
+            with self.subTest(port=good_port):
+                with mock.patch.dict(os.environ, {"CLEANARR_TRANSMISSION_PORT": str(good_port)}):
+                    mod = _load()
+                    self.assertEqual(mod.CONFIG["transmission"]["port"], good_port)
+
 
 if __name__ == "__main__":
     unittest.main()

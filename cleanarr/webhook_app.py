@@ -264,6 +264,16 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_port(name: str, default: int) -> int:
+    value = _env_int(name, default)
+    if value < 1 or value > 65535:
+        logger.warning(
+            f"Out-of-range port for {name}={value} (must be between 1 and 65535), using default={default}"
+        )
+        return default
+    return value
+
+
 def _env_int_clamped(name: str, default: int, min_value: int, max_value: int) -> int:
     value = _env_int(name, default)
     if value < min_value:
@@ -352,7 +362,7 @@ CLEANARR_DEFAULTS = {
     },
     'transmission': {
         'host': _get_env('CLEANARR_TRANSMISSION_HOST', default='transmission'),
-        'port': _env_int('CLEANARR_TRANSMISSION_PORT', 9091),
+        'port': _env_port('CLEANARR_TRANSMISSION_PORT', 9091),
         'username': _get_env('CLEANARR_TRANSMISSION_USERNAME'),
         'password': _get_env('CLEANARR_TRANSMISSION_PASSWORD'),
     },
