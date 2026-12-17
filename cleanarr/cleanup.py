@@ -1715,52 +1715,61 @@ class MediaCleanup:
                     best, best_idx = s, idx
         return best
 
+    @staticmethod
+    def _normalize_series_title(title):
+        """Loose title key: drop parentheticals, a leading 'the', and non-alphanumerics."""
+        t = str(title or "").lower()
+        t = re.sub(r"\(.*?\)", "", t)
+        t = re.sub(r"^\s*the\s+", "", t)
+        return re.sub(r"[^a-z0-9]", "", t)
+
     def match_episode_to_sonarr(self, episode):
-        """Match a Plex episode to Sonarr."""
-        logger.info(f"Matching episode to Sonarr: {episode['show_title']} S{episode['season']}E{episode['episode']}")
-        series_list = self.get_sonarr_series()
+        """Match a Plex episode to Sonarr.
+
+        Fails closed (cleanarr#131): a wrong match deletes another series'
+        episode, so only the series folder in the file path, an exact title,
+        or a single non-empty normalized title count. There is no substring
+        fallback.
+        """
+        show_title = str(episode.get("show_title") or "").strip()
+        logger.info(f"Matching episode to Sonarr: {show_title or '<no title>'} S{episode.get('season')}E{episode.get('episode')}")
+        series_list = self.get_sonarr_series() or []
         # Prefer stable identity: the Sonarr series folder appearing in the file path
         series = self._match_series_by_path(series_list, episode.get("file"))
         if series:
-            logger.info(f"Matched by series path: Sonarr='{series.get('title')}' for '{episode['show_title']}'")
+            logger.info(f"Matched by series path: Sonarr='{series.get('title')}' for '{show_title}'")
+        if not series and not show_title:
+            logger.warning("Episode has no show title and no matching series path; skipping")
+            return None
         # Exact title match next
         if not series:
-            series = next((s for s in series_list if (s.get("title") or "").lower() == episode["show_title"].lower()), None)
+            series = next((s for s in series_list if (s.get("title") or "").strip().lower() == show_title.lower()), None)
         if not series:
-            # Log candidate titles for debugging
             try:
                 candidate_titles = [s.get("title", "") for s in series_list]
                 logger.debug(f"Sonarr series titles ({len(candidate_titles)}): {candidate_titles[:50]}")
             except Exception:
                 logger.debug("Failed to enumerate Sonarr series for debug output")
 
-            # Fallback: try normalized comparisons (strip punctuation, leading 'the', and parenthetical years)
-            def normalize(t):
-                t = (t or "").lower()
-                # remove content in parentheses (years)
-                t = re.sub(r"\(.*?\)", "", t)
-                # remove leading 'the '
-                t = re.sub(r"^the\s+", "", t)
-                # remove non-alphanumeric
-                t = re.sub(r"[^a-z0-9]", "", t)
-                return t.strip()
-
-            target_norm = normalize(episode["show_title"])
-            # try exact normalized match
-            series = next((s for s in series_list if normalize(s.get("title")) == target_norm), None)
-            if series:
-                logger.info(f"Matched by normalized title fallback: Sonarr='{series.get('title')}' for Plex='{episode['show_title']}'")
-            else:
-                # try containment both ways
-                series = next((s for s in series_list if target_norm in normalize(s.get("title")) or normalize(s.get("title")) in target_norm), None)
-                if series:
-                    logger.info(f"Matched by normalized containment: Sonarr='{series.get('title')}' for Plex='{episode['show_title']}'")
-                else:
-                    logger.warning(f"Series not found in Sonarr after fallback: {episode['show_title']}")
-                    return None
+            target_norm = self._normalize_series_title(show_title)
+            if not target_norm:
+                logger.warning(f"Series not found in Sonarr (title has no comparable characters): {show_title}")
+                return None
+            candidates = [s for s in series_list if self._normalize_series_title(s.get("title")) == target_norm]
+            if len(candidates) > 1:
+                logger.warning(
+                    f"Series match ambiguous in Sonarr for '{show_title}': "
+                    f"{[s.get('title') for s in candidates]}; skipping"
+                )
+                return None
+            if not candidates:
+                logger.warning(f"Series not found in Sonarr: {show_title}")
+                return None
+            series = candidates[0]
+            logger.info(f"Matched by normalized title fallback: Sonarr='{series.get('title')}' for Plex='{show_title}'")
         sonarr_episode = self.get_sonarr_episode(series["id"], episode["season"], episode["episode"])
         if not sonarr_episode:
-            logger.warning(f"Episode not found in Sonarr: {episode['show_title']} S{episode['season']}E{episode['episode']}")
+            logger.warning(f"Episode not found in Sonarr: {show_title} S{episode['season']}E{episode['episode']}")
             return None
         return {
             "series": series,
