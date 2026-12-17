@@ -119,6 +119,32 @@ def _env_int(*keys, default):
         return int(default)
 
 
+DEFAULT_STALE_TORRENT_HOURS = 8
+MAX_STALE_TORRENT_HOURS = timedelta.max.days * 24
+
+
+def _sanitize_stale_torrent_hours(value, default=DEFAULT_STALE_TORRENT_HOURS):
+    """Validate stale_torrent_hours: reject negatives (use default) and cap huge values."""
+    try:
+        hours = int(value)
+    except (TypeError, ValueError):
+        logger.warning(
+            f"Ignoring invalid stale_torrent_hours={value!r}; using default {default}"
+        )
+        return default
+    if hours < 0:
+        logger.warning(
+            f"Ignoring negative CLEANARR_STALE_TORRENT_HOURS={hours}; using default {default}"
+        )
+        return default
+    if hours > MAX_STALE_TORRENT_HOURS:
+        logger.warning(
+            f"Capping oversized CLEANARR_STALE_TORRENT_HOURS={hours} to {MAX_STALE_TORRENT_HOURS}"
+        )
+        return MAX_STALE_TORRENT_HOURS
+    return hours
+
+
 def _env_flag(*keys, default="false"):
     return _get_env(*keys, default=default).lower() in ("true", "1", "yes")
 
@@ -214,7 +240,10 @@ CONFIG = {
     },
     "log_file": _get_env("CLEANARR_LOG_FILE", default="/logs/plex-cleanup.log"),
     "debug": _env_flag("CLEANARR_DEBUG", default="true"),
-    "stale_torrent_hours": _env_int("CLEANARR_STALE_TORRENT_HOURS", default=8),
+    "stale_torrent_hours": _sanitize_stale_torrent_hours(
+        _env_int("CLEANARR_STALE_TORRENT_HOURS", default=DEFAULT_STALE_TORRENT_HOURS),
+        default=DEFAULT_STALE_TORRENT_HOURS,
+    ),
     "stale_torrent_require_import": _env_flag(
         "CLEANARR_STALE_TORRENT_REQUIRE_IMPORT",
         default="false",
@@ -2544,7 +2573,14 @@ class MediaCleanup:
         try:
             torrents = self.transmission_io.get_torrents()
             current_time = datetime.now(timezone.utc)  # Use UTC for consistency
-            stale_threshold = timedelta(hours=CONFIG.get("stale_torrent_hours", 8))
+            stale_hours = _sanitize_stale_torrent_hours(
+                CONFIG.get("stale_torrent_hours", DEFAULT_STALE_TORRENT_HOURS),
+                default=DEFAULT_STALE_TORRENT_HOURS,
+            )
+            try:
+                stale_threshold = timedelta(hours=stale_hours)
+            except OverflowError:
+                stale_threshold = timedelta.max
 
             for torrent in torrents:
                 try:

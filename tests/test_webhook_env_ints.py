@@ -36,6 +36,15 @@ class WebhookEnvIntTests(unittest.TestCase):
             mod = importlib.reload(webhook_app)
         self.assertEqual(mod.NTFY_COOLDOWN, 120)
 
+    def test_stale_torrent_hours_negative_and_huge(self):
+        with patch.dict(os.environ, {'CLEANARR_STALE_TORRENT_HOURS': '-5'}):
+            mod = importlib.reload(webhook_app)
+        self.assertEqual(mod.CLEANARR_DEFAULTS['stale_torrent_hours'], 8)
+
+        with patch.dict(os.environ, {'CLEANARR_STALE_TORRENT_HOURS': '100000000000'}):
+            mod = importlib.reload(webhook_app)
+        self.assertEqual(mod.CLEANARR_DEFAULTS['stale_torrent_hours'], 999999999 * 24)
+
 
 if __name__ == '__main__':
     unittest.main()

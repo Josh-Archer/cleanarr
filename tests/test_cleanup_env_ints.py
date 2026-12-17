@@ -69,10 +69,113 @@ class CleanupEnvIntTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {
             "CLEANARR_TRANSMISSION_PORT": "1234",
             "CLEANARR_GRACE_DAYS": "-5",
+            "CLEANARR_STALE_TORRENT_HOURS": "12",
         }):
             mod = _load()
             self.assertEqual(mod.CONFIG["transmission"]["port"], 1234)
             self.assertEqual(mod.CONFIG["grace_days"], 0)
+            self.assertEqual(mod.CONFIG["stale_torrent_hours"], 12)
+
+    def test_stale_torrent_hours_negative_falls_back_to_default(self):
+        with mock.patch.dict(os.environ, {"CLEANARR_STALE_TORRENT_HOURS": "-5"}):
+            mod = _load()
+            self.assertEqual(mod.CONFIG["stale_torrent_hours"], 8)
+
+    def test_stale_torrent_hours_huge_is_capped_without_overflow(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        with mock.patch.dict(os.environ, {"CLEANARR_STALE_TORRENT_HOURS": "100000000000"}):
+            mod = _load()
+            self.assertEqual(mod.CONFIG["stale_torrent_hours"], mod.MAX_STALE_TORRENT_HOURS)
+
+            now = datetime.now(timezone.utc)
+            torrents = [
+                SimpleNamespace(
+                    id=1, name="fresh-incomplete-stalled", percent_done=0.4, status=0,
+                    rate_download=0, peers_connected=3, added_date=now - timedelta(hours=1),
+                    labels=[], download_dir="/downloads",
+                ),
+                SimpleNamespace(
+                    id=2, name="fresh-complete-stopped", percent_done=1.0, status=0,
+                    rate_download=0, peers_connected=2, added_date=now - timedelta(hours=2),
+                    labels=[], download_dir="/downloads",
+                ),
+                SimpleNamespace(
+                    id=3, name="old-incomplete", percent_done=0.2, status=0,
+                    rate_download=0, peers_connected=1, added_date=now - timedelta(hours=20),
+                    labels=[], download_dir="/downloads",
+                ),
+            ]
+            removed = []
+
+            class FakeTransmission:
+                def get_torrents(self):
+                    return list(torrents)
+
+                def remove_torrent(self, tid, delete_data=False):
+                    removed.append((tid, delete_data))
+
+            mc = object.__new__(mod.MediaCleanup)
+            mc.transmission = FakeTransmission()
+            mc.run_summary = {}
+            mc.remove_stale_torrents()
+            self.assertEqual(removed, [])
+            self.assertEqual(mc.run_summary, {})
+
+    def test_remove_stale_torrents_guards_negative_and_huge_config_directly(self):
+        from datetime import datetime, timedelta, timezone
+        from types import SimpleNamespace
+
+        mod = _load()
+        now = datetime.now(timezone.utc)
+
+        def make_torrents():
+            return [
+                SimpleNamespace(
+                    id=1, name="fresh-incomplete-stalled", percent_done=0.4, status=0,
+                    rate_download=0, peers_connected=3, added_date=now - timedelta(hours=1),
+                    labels=[], download_dir="/downloads",
+                ),
+                SimpleNamespace(
+                    id=2, name="fresh-complete-stopped", percent_done=1.0, status=0,
+                    rate_download=0, peers_connected=2, added_date=now - timedelta(hours=2),
+                    labels=[], download_dir="/downloads",
+                ),
+                SimpleNamespace(
+                    id=3, name="old-incomplete", percent_done=0.2, status=0,
+                    rate_download=0, peers_connected=1, added_date=now - timedelta(hours=20),
+                    labels=[], download_dir="/downloads",
+                ),
+            ]
+
+        class FakeTransmission:
+            def __init__(self, items):
+                self._items = items
+                self.removed = []
+
+            def get_torrents(self):
+                return list(self._items)
+
+            def remove_torrent(self, tid, delete_data=False):
+                self.removed.append((tid, delete_data))
+
+        with mock.patch.dict(mod.CONFIG, {"stale_torrent_hours": -5, "dry_run": False, "disable_torrent_cleanup": False, "remove_stale_torrents": True, "stale_torrent_require_import": False}):
+            fake = FakeTransmission(make_torrents())
+            mc = object.__new__(mod.MediaCleanup)
+            mc.transmission = fake
+            mc.run_summary = {}
+            mc.remove_stale_torrents()
+            self.assertEqual(fake.removed, [(3, True)])
+
+        with mock.patch.dict(mod.CONFIG, {"stale_torrent_hours": 100000000000, "dry_run": False, "disable_torrent_cleanup": False, "remove_stale_torrents": True, "stale_torrent_require_import": False}):
+            fake = FakeTransmission(make_torrents())
+            mc = object.__new__(mod.MediaCleanup)
+            mc.transmission = fake
+            mc.run_summary = {}
+            mc.remove_stale_torrents()
+            self.assertEqual(fake.removed, [])
+            self.assertEqual(mc.run_summary, {})
 
 
 if __name__ == "__main__":
