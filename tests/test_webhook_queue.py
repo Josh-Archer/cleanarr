@@ -1,3 +1,4 @@
+import importlib
 import json
 import os
 import tempfile
@@ -453,6 +454,86 @@ class TestWebhookQueueMode(unittest.TestCase):
         self.assertTrue(result['recorded'])
         cleanup.assert_called_once_with(event)
         append_event.assert_called_once_with(event)
+
+
+class TestWebhookQueuePollBounds(unittest.TestCase):
+    def tearDown(self):
+        importlib.reload(webhook_app)
+
+    def test_wait_seconds_above_sqs_max_is_clamped_with_warning(self):
+        received_kwargs = []
+
+        class _RecordingSqsClient:
+            def receive_message(self, **kwargs):
+                received_kwargs.append(kwargs)
+                return {}
+
+        env = {
+            'CLEANARR_WEBHOOK_QUEUE_MODE': 'sqs',
+            'CLEANARR_WEBHOOK_QUEUE_URL': 'https://example.com/queue/cleanarr',
+            'CLEANARR_WEBHOOK_QUEUE_POLLING': 'true',
+            'CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS': '25',
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(webhook_app.logger, 'warning') as mock_warn:
+                mod = importlib.reload(webhook_app)
+            self.assertEqual(mod.WEBHOOK_QUEUE_WAIT_SECONDS, 20)
+            self.assertTrue(
+                any('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS' in str(call) for call in mock_warn.call_args_list)
+            )
+            with patch.object(mod, '_get_sqs_client', return_value=_RecordingSqsClient()):
+                summary = mod.process_sqs_queue_messages()
+
+        self.assertTrue(summary['enabled'])
+        self.assertEqual(summary['received'], 0)
+        self.assertEqual(len(received_kwargs), 1)
+        self.assertEqual(received_kwargs[0]['WaitTimeSeconds'], 20)
+
+    def test_visibility_timeout_above_sqs_max_is_clamped_with_warning(self):
+        received_kwargs = []
+
+        class _RecordingSqsClient:
+            def receive_message(self, **kwargs):
+                received_kwargs.append(kwargs)
+                return {}
+
+        env = {
+            'CLEANARR_WEBHOOK_QUEUE_MODE': 'sqs',
+            'CLEANARR_WEBHOOK_QUEUE_URL': 'https://example.com/queue/cleanarr',
+            'CLEANARR_WEBHOOK_QUEUE_POLLING': 'true',
+            'CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT': '50000',
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with patch.object(webhook_app.logger, 'warning') as mock_warn:
+                mod = importlib.reload(webhook_app)
+            self.assertEqual(mod.WEBHOOK_QUEUE_VISIBILITY_TIMEOUT, 43200)
+            self.assertTrue(
+                any('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT' in str(call) for call in mock_warn.call_args_list)
+            )
+            with patch.object(mod, '_get_sqs_client', return_value=_RecordingSqsClient()):
+                summary = mod.process_sqs_queue_messages()
+
+        self.assertTrue(summary['enabled'])
+        self.assertEqual(summary['received'], 0)
+        self.assertEqual(len(received_kwargs), 1)
+        self.assertEqual(received_kwargs[0]['VisibilityTimeout'], 43200)
+
+    def test_valid_in_range_and_default_poll_bounds_unchanged(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS', None)
+            os.environ.pop('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT', None)
+            mod = importlib.reload(webhook_app)
+            self.assertEqual(mod.WEBHOOK_QUEUE_WAIT_SECONDS, 1)
+            self.assertEqual(mod.WEBHOOK_QUEUE_VISIBILITY_TIMEOUT, 0)
+
+        env = {
+            'CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS': '15',
+            'CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT': '300',
+        }
+        with patch.dict(os.environ, env, clear=False):
+            mod = importlib.reload(webhook_app)
+            self.assertEqual(mod.WEBHOOK_QUEUE_WAIT_SECONDS, 15)
+            self.assertEqual(mod.WEBHOOK_QUEUE_VISIBILITY_TIMEOUT, 300)
 
 
 if __name__ == '__main__':

@@ -263,6 +263,21 @@ def _env_int(name: str, default: int) -> int:
         logger.warning(f"Invalid integer for {name}={raw!r}, using default={default}")
         return default
 
+
+def _env_int_clamped(name: str, default: int, min_value: int, max_value: int) -> int:
+    value = _env_int(name, default)
+    if value < min_value:
+        logger.warning(
+            f"Out-of-range integer for {name}={value} (must be between {min_value} and {max_value}), clamping to {min_value}"
+        )
+        return min_value
+    if value > max_value:
+        logger.warning(
+            f"Out-of-range integer for {name}={value} (must be between {min_value} and {max_value}), clamping to {max_value}"
+        )
+        return max_value
+    return value
+
 # If set to 'true', webhook will attempt to run the same deletion logic as cleanarr
 # Use an opt-in environment variable to avoid surprising deletions.
 ENABLE_WEBHOOK_DELETIONS = os.environ.get('PLEX_WEBHOOK_ENABLE_DELETIONS', 'false').lower() in ('1','true','yes')
@@ -272,8 +287,8 @@ WEBHOOK_QUEUE_REGION = (os.environ.get('CLEANARR_WEBHOOK_QUEUE_REGION') or '').s
 WEBHOOK_QUEUE_ENQUEUING = _env_bool('CLEANARR_WEBHOOK_QUEUE_ENQUEUING', default=(WEBHOOK_QUEUE_MODE == 'sqs'))
 WEBHOOK_QUEUE_POLLING = _env_bool('CLEANARR_WEBHOOK_QUEUE_POLLING', default=False)
 WEBHOOK_QUEUE_MAX_MESSAGES = max(1, _env_int('CLEANARR_WEBHOOK_QUEUE_MAX_MESSAGES', 50))
-WEBHOOK_QUEUE_WAIT_SECONDS = max(0, _env_int('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS', 1))
-WEBHOOK_QUEUE_VISIBILITY_TIMEOUT = max(0, _env_int('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT', 0))
+WEBHOOK_QUEUE_WAIT_SECONDS = _env_int_clamped('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS', 1, 0, 20)
+WEBHOOK_QUEUE_VISIBILITY_TIMEOUT = _env_int_clamped('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT', 0, 0, 43200)
 WEBHOOK_IGNORED_PATH_PREFIXES = tuple(
     item.strip().rstrip('/').casefold()
     for item in (os.environ.get('CLEANARR_WEBHOOK_IGNORED_PATH_PREFIXES', '') or '').split(',')
