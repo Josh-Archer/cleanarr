@@ -68,11 +68,32 @@ class CleanupEnvIntTests(unittest.TestCase):
     def test_valid_values_still_parse(self):
         with mock.patch.dict(os.environ, {
             "CLEANARR_TRANSMISSION_PORT": "1234",
+            "CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS": "45",
             "CLEANARR_GRACE_DAYS": "-5",
         }):
             mod = _load()
             self.assertEqual(mod.CONFIG["transmission"]["port"], 1234)
+            self.assertEqual(mod.CONFIG["transmission"]["rpc_timeout_seconds"], 45)
             self.assertEqual(mod.CONFIG["grace_days"], 0)
+
+    def test_transmission_rpc_timeout_zero_and_negative_fall_back_to_default(self):
+        for raw in ("0", "-5"):
+            with self.subTest(raw=raw):
+                with mock.patch("loguru.logger.warning") as mock_warning:
+                    with mock.patch.dict(
+                        os.environ,
+                        {"CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS": raw},
+                    ):
+                        mod = _load()
+
+                self.assertEqual(mod.CONFIG["transmission"]["rpc_timeout_seconds"], 90)
+                messages = [
+                    str(call.args[0]) for call in mock_warning.call_args_list if call.args
+                ]
+                self.assertTrue(
+                    any("CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS" in m for m in messages),
+                    f"Expected warning for CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS={raw!r}, got {messages!r}",
+                )
 
 
 if __name__ == "__main__":
