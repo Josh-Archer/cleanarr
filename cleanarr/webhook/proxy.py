@@ -18,6 +18,11 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from cleanarr.webhook.auth import extract_token, verify_from_http
+from cleanarr.webhook.paths import (
+    IGNORED_PATH_PREFIXES_ENV,
+    matching_prefix,
+    parse_ignored_prefixes,
+)
 
 LOG = logging.getLogger("cleanarr-webhook-proxy")
 logging.basicConfig(level=logging.INFO)
@@ -69,13 +74,7 @@ def _ignored_libraries() -> set[str]:
 
 
 def _ignored_path_prefixes() -> tuple[str, ...]:
-    raw = os.environ.get("CLEANARR_WEBHOOK_IGNORED_PATH_PREFIXES", "")
-    prefixes = []
-    for item in raw.split(","):
-        normalized = item.strip().rstrip("/").casefold()
-        if normalized:
-            prefixes.append(normalized)
-    return tuple(prefixes)
+    return parse_ignored_prefixes(os.environ.get(IGNORED_PATH_PREFIXES_ENV, ""))
 
 
 def _event_path(webhook_event: dict | None) -> str:
@@ -101,13 +100,7 @@ def _event_path(webhook_event: dict | None) -> str:
 
 
 def _ignored_path_for_event(webhook_event: dict | None) -> str:
-    event_path = _event_path(webhook_event)
-    if not event_path:
-        return ""
-    for prefix in _ignored_path_prefixes():
-        if event_path == prefix or event_path.startswith(prefix + "/"):
-            return prefix
-    return ""
+    return matching_prefix(_event_path(webhook_event), _ignored_path_prefixes())
 
 
 def _proxy_sink_mode() -> str:

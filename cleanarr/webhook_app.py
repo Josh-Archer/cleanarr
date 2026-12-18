@@ -26,6 +26,11 @@ from cleanarr.reporting import (
     redact_sensitive_data,
 )
 from cleanarr.webhook.auth import verify_from_http
+from cleanarr.webhook.paths import (
+    IGNORED_PATH_PREFIXES_ENV,
+    matching_prefix,
+    parse_ignored_prefixes,
+)
 from cleanarr.emby_client import first_present
 
 APP = Flask(__name__)
@@ -232,13 +237,7 @@ def _event_path(ev):
 
 
 def _ignored_path_for_event(ev):
-    event_path = _event_path(ev)
-    if not event_path:
-        return ""
-    for prefix in WEBHOOK_IGNORED_PATH_PREFIXES:
-        if event_path == prefix or event_path.startswith(prefix + '/'):
-            return prefix
-    return ""
+    return matching_prefix(_event_path(ev), WEBHOOK_IGNORED_PATH_PREFIXES)
 
 # Lazy MediaCleanup instance (created on first event processing)
 _MC = None
@@ -289,10 +288,8 @@ WEBHOOK_QUEUE_POLLING = _env_bool('CLEANARR_WEBHOOK_QUEUE_POLLING', default=Fals
 WEBHOOK_QUEUE_MAX_MESSAGES = max(1, _env_int('CLEANARR_WEBHOOK_QUEUE_MAX_MESSAGES', 50))
 WEBHOOK_QUEUE_WAIT_SECONDS = _env_int_clamped('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS', 1, 0, 20)
 WEBHOOK_QUEUE_VISIBILITY_TIMEOUT = _env_int_clamped('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT', 0, 0, 43200)
-WEBHOOK_IGNORED_PATH_PREFIXES = tuple(
-    item.strip().rstrip('/').casefold()
-    for item in (os.environ.get('CLEANARR_WEBHOOK_IGNORED_PATH_PREFIXES', '') or '').split(',')
-    if item.strip()
+WEBHOOK_IGNORED_PATH_PREFIXES = parse_ignored_prefixes(
+    os.environ.get(IGNORED_PATH_PREFIXES_ENV, '')
 )
 _THREADS_STARTED = False
 _HEALTH_LOCK = threading.Lock()
