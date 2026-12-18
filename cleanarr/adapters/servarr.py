@@ -26,13 +26,39 @@ def join_url(baseurl, endpoint):
     return f"{str(baseurl or '').rstrip('/')}/{endpoint.lstrip('/')}"
 
 _UNREACHABLE_STATUSES = {502, 503, 504}
+# Upper bound for ARR_RETRY_ATTEMPTS so a misconfigured env var cannot stall a
+# cleanup run or overflow exponential backoff.
+MAX_ARR_RETRY_ATTEMPTS = 20
+MAX_ARR_RETRY_BACKOFF_SECONDS = 30.0
 
 
-def _env_int(name, default):
+def _env_int(name, default, *, maximum=None):
     try:
-        return max(1, int(os.environ.get(name, default)))
+        value = int(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
+    if value < 1:
+        return 1
+    if maximum is not None and value > maximum:
+        logger.warning(
+            f"{name}={value} exceeds maximum {maximum}; clamping to {maximum}"
+        )
+        return maximum
+    return value
+
+
+def _retry_delay(backoff_seconds, attempt, cap=MAX_ARR_RETRY_BACKOFF_SECONDS):
+    """Compute exponential backoff delay capped at ``cap`` without overflow."""
+    if backoff_seconds <= 0 or cap <= 0:
+        return 0.0
+    exponent = max(0, attempt - 1)
+    if exponent >= 1024:
+        return float(cap)
+    try:
+        delay = backoff_seconds * (2.0 ** exponent)
+    except OverflowError:
+        return float(cap)
+    return min(delay, float(cap))
 
 
 def _env_float(name, default):
@@ -93,7 +119,11 @@ class ServarrClient:
         method = (method or "GET").upper()
         transient_statuses = {429, 500, 502, 503, 504}
         # Reads are safe to retry longer; mutations keep the short budget.
-        max_attempts = _env_int("ARR_RETRY_ATTEMPTS", 5) if method == "GET" else 3
+        max_attempts = (
+            _env_int("ARR_RETRY_ATTEMPTS", 5, maximum=MAX_ARR_RETRY_ATTEMPTS)
+            if method == "GET"
+            else 3
+        )
         backoff_seconds = _env_float("ARR_RETRY_BACKOFF_SECONDS", 1.5)
         service_name = self.service_name
         self.last_failure_unreachable = False
@@ -116,7 +146,7 @@ class ServarrClient:
                         f"{service_name} API transient response ({method} {endpoint}): "
                         f"{response.status_code}; retrying ({attempt}/{max_attempts})"
                     )
-                    time.sleep(min(backoff_seconds * (2 ** (attempt - 1)), 30))
+                    time.sleep(_retry_delay(backoff_seconds, attempt))
                     continue
 
                 response.raise_for_status()
@@ -137,7 +167,7 @@ class ServarrClient:
                         f"{service_name} API transient HTTP error ({method} {endpoint}): "
                         f"{status_code}; retrying ({attempt}/{max_attempts})"
                     )
-                    time.sleep(min(backoff_seconds * (2 ** (attempt - 1)), 30))
+                    time.sleep(_retry_delay(backoff_seconds, attempt))
                     continue
                 if status_code in _UNREACHABLE_STATUSES:
                     self.last_failure_unreachable = True
@@ -152,7 +182,7 @@ class ServarrClient:
                         f"{service_name} API request error ({method} {endpoint}): {exc}; "
                         f"retrying ({attempt}/{max_attempts})"
                     )
-                    time.sleep(min(backoff_seconds * (2 ** (attempt - 1)), 30))
+                    time.sleep(_retry_delay(backoff_seconds, attempt))
                     continue
                 if isinstance(
                     exc, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
