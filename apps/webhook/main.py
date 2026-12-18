@@ -1,14 +1,14 @@
 import os
 import logging
 
-from cleanarr.webhook_app import APP, _start_background_threads
+from cleanarr.webhook_app import APP, _resolve_listen_port, _start_background_threads
 from cleanarr.webhook.proxy import run_proxy
 
 logging.basicConfig(level=logging.INFO)
 LOG = logging.getLogger(__name__)
 
 def main() -> None:
-    port = int(os.environ.get("PORT") or os.environ.get("PLEX_WEBHOOK_PORT", "8000"))
+    port = _resolve_listen_port()
     forward_url = os.environ.get("CLEANARR_WEBHOOK_FORWARD_URL", "").strip()
     queue_url = os.environ.get("CLEANARR_WEBHOOK_QUEUE_URL", "").strip()
 
