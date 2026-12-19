@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -57,19 +58,79 @@ _SENSITIVE_KEY_HINTS = (
 )
 
 
+# Every environment variable that holds a credential the code reads. Their
+# values are redacted from reports wherever they appear, including inside
+# longer strings such as exception messages and request URLs.
+# tests/test_reporting.py checks this list against the source, so a new
+# credential env var has to be added here.
+SENSITIVE_ENV_VARS: tuple[str, ...] = (
+    "CLEANARR_PLEX_TOKEN",
+    "PLEX_TOKEN",
+    "TARGET_PLEX_TOKEN",
+    "TARGET_PLEX_USER_TOKENS_JSON",
+    "CLEANARR_SONARR_APIKEY",
+    "CLEANARR_RADARR_APIKEY",
+    "CLEANARR_READARR_APIKEY",
+    "CLEANARR_LIDARR_APIKEY",
+    "CLEANARR_EMBY_APIKEY",
+    "CLEANARR_EMBY_TOKEN",
+    "EMBY_APIKEY",
+    "EMBY_TOKEN",
+    "CLEANARR_JELLYFIN_APIKEY",
+    "CLEANARR_JELLYFIN_TOKEN",
+    "JELLYFIN_APIKEY",
+    "JELLYFIN_TOKEN",
+    "CLEANARR_SEERR_APIKEY",
+    "CLEANARR_OVERSEERR_APIKEY",
+    "CLEANARR_SEERR_TOKEN",
+    "CLEANARR_OVERSEERR_TOKEN",
+    "CLEANARR_TRANSMISSION_PASSWORD",
+    "CLEANARR_NTFY_TOKEN",
+    "NTFY_TOKEN",
+    "CLEANARR_WEBHOOK_SECRET",
+    "WEBHOOK_SECRET",
+    "WEBHOOK_SECRET_PREVIOUS",
+    "JELLYFIN_WEBHOOK_SECRET",
+    "JELLYFIN_WEBHOOK_SECRET_PREVIOUS",
+    "EMBY_WEBHOOK_SECRET",
+    "EMBY_WEBHOOK_SECRET_PREVIOUS",
+    "CF_ACCESS_CLIENT_SECRET",
+    "OIDC_CLIENT_SECRET",
+)
+
+# Known secrets shorter than this are only redacted on an exact match. Masking
+# a short value like "bearer" everywhere it appears would mangle unrelated text.
+MIN_SUBSTRING_SECRET_LENGTH = 8
+
+REDACTED = "[REDACTED]"
+
+# Credential query parameters in URLs, masked even when the value is not a
+# known secret (for example an API key passed to a URL by a library).
+_CREDENTIAL_QUERY_PARAM_RE = re.compile(
+    r"(?P<prefix>[?&;](?:x-plex-token|x-api-key|x-emby-token|x-mediabrowser-token"
+    r"|api[_-]?key|access[_-]?token|token|password|passwd|client[_-]?secret|secret)=)"
+    r"(?P<value>[^&#;\s\"'<>]+)",
+    re.IGNORECASE,
+)
+
+
+# Env vars holding a JSON object whose values are credentials, such as
+# ``{"username": "plex-token"}``. Each value is redacted on its own as well.
+SENSITIVE_JSON_ENV_VARS: tuple[str, ...] = ("TARGET_PLEX_USER_TOKENS_JSON",)
+
+
 def _load_sensitive_values() -> set:
-    values = {
-        os.environ.get("CLEANARR_PLEX_TOKEN"),
-        os.environ.get("PLEX_TOKEN"),
-        os.environ.get("CLEANARR_SONARR_APIKEY"),
-        os.environ.get("CLEANARR_RADARR_APIKEY"),
-        os.environ.get("CLEANARR_SEERR_APIKEY"),
-        os.environ.get("CLEANARR_OVERSEERR_APIKEY"),
-        os.environ.get("CLEANARR_WEBHOOK_SECRET"),
-        os.environ.get("WEBHOOK_SECRET"),
-        os.environ.get("CLEANARR_NTFY_TOKEN"),
-        os.environ.get("NTFY_TOKEN"),
-    }
+    values = {os.environ.get(name) for name in SENSITIVE_ENV_VARS}
+    for name in SENSITIVE_JSON_ENV_VARS:
+        raw = os.environ.get(name)
+        if not raw:
+            continue
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            values.update(v.strip() for v in parsed.values() if isinstance(v, str))
     return {value for value in values if value}
 
 
@@ -121,10 +182,25 @@ def redact_sensitive_data(payload: Any, *, extra_secrets: Iterable[str] | None =
         if isinstance(value, (list, tuple, set)):
             return [_redact(item) for item in value]
         if isinstance(value, str):
-            if value in sensitive_values:
-                return "[REDACTED]"
-            return value
+            return _redact_string(value)
         return value
+
+    # Longest first, so a secret that contains another is masked whole.
+    embedded = sorted(
+        (v for v in sensitive_values if len(v) >= MIN_SUBSTRING_SECRET_LENGTH),
+        key=len,
+        reverse=True,
+    )
+
+    def _redact_string(value: str) -> str:
+        if value in sensitive_values:
+            return REDACTED
+        for secret in embedded:
+            if secret in value:
+                value = value.replace(secret, REDACTED)
+        return _CREDENTIAL_QUERY_PARAM_RE.sub(
+            lambda m: m.group("prefix") + REDACTED, value
+        )
 
     return _redact(payload)
 
