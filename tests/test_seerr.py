@@ -150,6 +150,45 @@ class TestSeerrPolicy(unittest.TestCase):
         eligible, _ = is_seerr_request_eligible({})
         self.assertFalse(eligible)
 
+    def test_completed_request_still_protects(self):
+        """Seerr flips requests to 5 (completed) once media is available (cleanarr#129)."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        recent = (now - datetime.timedelta(days=1)).isoformat()
+        old = (now - datetime.timedelta(days=90)).isoformat()
+        for status in (5, "5", "completed", "COMPLETED"):
+            with self.subTest(status=status):
+                eligible, reason = is_seerr_request_eligible(
+                    {"status": status, "createdAt": recent, "requestedBy": {"username": "erin"}},
+                    window_days=30,
+                    now=now,
+                )
+                self.assertTrue(eligible)
+                self.assertEqual(reason, "within_window:1d_by_erin")
+        # A completed request outside the window is not protecting...
+        eligible, reason = is_seerr_request_eligible(
+            {"status": 5, "createdAt": old, "requestedBy": {"username": "erin"}},
+            window_days=30,
+            now=now,
+        )
+        self.assertFalse(eligible)
+        self.assertEqual(reason, "outside_window_or_unprotected")
+        # ...unless it came from a protected user.
+        eligible, reason = is_seerr_request_eligible(
+            {"status": 5, "createdAt": old, "requestedBy": {"username": "erin"}},
+            window_days=30,
+            protected_users={"Erin"},
+            now=now,
+        )
+        self.assertTrue(eligible)
+        self.assertEqual(reason, "protected_user:erin")
+
+    def test_failed_and_unknown_statuses_do_not_protect(self):
+        for status in (4, "4", "failed"):
+            with self.subTest(status=status):
+                self.assertEqual(is_seerr_request_eligible({"status": status}), (False, "failed"))
+        self.assertEqual(is_seerr_request_eligible({"status": "declined"}), (False, "declined"))
+        self.assertEqual(is_seerr_request_eligible({"status": 9}), (False, "invalid_status:9"))
+
     def test_is_seerr_request_eligible_window_days(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         recent_date = (now - datetime.timedelta(days=3)).isoformat()
@@ -517,6 +556,50 @@ class TestMediaCleanupExclusionAndSeerr(unittest.TestCase):
         self.assertEqual(items[0]["reason_code"], "protected")
         self.assertTrue(items[0]["reason"].startswith("seerr_request: within_window"))
         self.assertEqual(items[0]["details"]["seerr_request_id"], 1)
+
+    def test_movie_protected_by_completed_seerr_request(self):
+        """A request Seerr marked completed (media available) still protects (cleanarr#129)."""
+        self.cleanup.get_radarr_tags = MagicMock(return_value=[])
+        radarr_movie = {
+            "id": 103,
+            "title": "Completed Request Movie",
+            "year": 2025,
+            "tmdbId": 66666,
+            "tags": [],
+            "movieFile": {"id": 503},
+        }
+        self.cleanup.match_movie_to_radarr = MagicMock(
+            return_value={"movie": radarr_movie, "file_id": 503}
+        )
+        self.cleanup.delete_radarr_movie_file = MagicMock()
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        completed_request = {
+            "id": 3,
+            "status": 5,
+            "type": "movie",
+            "createdAt": (now - datetime.timedelta(days=4)).isoformat(),
+            "requestedBy": {"username": "someuser"},
+            "media": {"mediaType": "movie", "tmdbId": 66666, "status": 5},
+        }
+        self.cleanup.seerr_client.get_all_requests = MagicMock(return_value=[completed_request])
+        self.cleanup.get_watched_movies = MagicMock(return_value=[
+            {
+                "title": "Completed Request Movie",
+                "year": 2025,
+                "watched_by": {"alice": True},
+                "file": "/media/movies/Completed.Request.2025.mkv",
+            }
+        ])
+
+        self.cleanup.process_watched_movies()
+
+        self.cleanup.delete_radarr_movie_file.assert_not_called()
+        items = self.cleanup.dry_run_report.items
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["reason_code"], "protected")
+        self.assertTrue(items[0]["reason"].startswith("seerr_request: within_window"))
+        self.assertEqual(items[0]["details"]["seerr_request_id"], 3)
 
     def test_movie_protected_by_seerr_protected_user_even_if_outside_window(self):
         self.cleanup.get_radarr_tags = MagicMock(return_value=[])

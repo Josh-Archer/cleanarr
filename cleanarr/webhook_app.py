@@ -26,6 +26,11 @@ from cleanarr.reporting import (
     redact_sensitive_data,
 )
 from cleanarr.webhook.auth import verify_from_http
+from cleanarr.webhook.paths import (
+    IGNORED_PATH_PREFIXES_ENV,
+    matching_prefix,
+    parse_ignored_prefixes,
+)
 from cleanarr.emby_client import first_present
 
 APP = Flask(__name__)
@@ -232,13 +237,7 @@ def _event_path(ev):
 
 
 def _ignored_path_for_event(ev):
-    event_path = _event_path(ev)
-    if not event_path:
-        return ""
-    for prefix in WEBHOOK_IGNORED_PATH_PREFIXES:
-        if event_path == prefix or event_path.startswith(prefix + '/'):
-            return prefix
-    return ""
+    return matching_prefix(_event_path(ev), WEBHOOK_IGNORED_PATH_PREFIXES)
 
 # Lazy MediaCleanup instance (created on first event processing)
 _MC = None
@@ -263,6 +262,42 @@ def _env_int(name: str, default: int) -> int:
         logger.warning(f"Invalid integer for {name}={raw!r}, using default={default}")
         return default
 
+
+def _env_int_clamped(name: str, default: int, min_value: int, max_value: int) -> int:
+    value = _env_int(name, default)
+    if value < min_value:
+        logger.warning(
+            f"Out-of-range integer for {name}={value} (must be between {min_value} and {max_value}), clamping to {min_value}"
+        )
+        return min_value
+    if value > max_value:
+        logger.warning(
+            f"Out-of-range integer for {name}={value} (must be between {min_value} and {max_value}), clamping to {max_value}"
+        )
+        return max_value
+    return value
+
+
+def _resolve_listen_port(default: int = 8000) -> int:
+    for name in ('PORT', 'PLEX_WEBHOOK_PORT'):
+        raw = os.environ.get(name)
+        if raw is None or str(raw).strip() == '':
+            continue
+        try:
+            port = int(str(raw).strip())
+        except ValueError:
+            logger.warning(
+                f"Invalid port for {name}={raw!r}; expected integer in 1-65535, using default={default}"
+            )
+            return default
+        if not (1 <= port <= 65535):
+            logger.warning(
+                f"Invalid port for {name}={raw!r}; expected integer in 1-65535, using default={default}"
+            )
+            return default
+        return port
+    return default
+
 # If set to 'true', webhook will attempt to run the same deletion logic as cleanarr
 # Use an opt-in environment variable to avoid surprising deletions.
 ENABLE_WEBHOOK_DELETIONS = os.environ.get('PLEX_WEBHOOK_ENABLE_DELETIONS', 'false').lower() in ('1','true','yes')
@@ -272,12 +307,10 @@ WEBHOOK_QUEUE_REGION = (os.environ.get('CLEANARR_WEBHOOK_QUEUE_REGION') or '').s
 WEBHOOK_QUEUE_ENQUEUING = _env_bool('CLEANARR_WEBHOOK_QUEUE_ENQUEUING', default=(WEBHOOK_QUEUE_MODE == 'sqs'))
 WEBHOOK_QUEUE_POLLING = _env_bool('CLEANARR_WEBHOOK_QUEUE_POLLING', default=False)
 WEBHOOK_QUEUE_MAX_MESSAGES = max(1, _env_int('CLEANARR_WEBHOOK_QUEUE_MAX_MESSAGES', 50))
-WEBHOOK_QUEUE_WAIT_SECONDS = max(0, _env_int('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS', 1))
-WEBHOOK_QUEUE_VISIBILITY_TIMEOUT = max(0, _env_int('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT', 0))
-WEBHOOK_IGNORED_PATH_PREFIXES = tuple(
-    item.strip().rstrip('/').casefold()
-    for item in (os.environ.get('CLEANARR_WEBHOOK_IGNORED_PATH_PREFIXES', '') or '').split(',')
-    if item.strip()
+WEBHOOK_QUEUE_WAIT_SECONDS = _env_int_clamped('CLEANARR_WEBHOOK_QUEUE_WAIT_SECONDS', 1, 0, 20)
+WEBHOOK_QUEUE_VISIBILITY_TIMEOUT = _env_int_clamped('CLEANARR_WEBHOOK_QUEUE_VISIBILITY_TIMEOUT', 0, 0, 43200)
+WEBHOOK_IGNORED_PATH_PREFIXES = parse_ignored_prefixes(
+    os.environ.get(IGNORED_PATH_PREFIXES_ENV, '')
 )
 _THREADS_STARTED = False
 _HEALTH_LOCK = threading.Lock()
@@ -2796,7 +2829,7 @@ def _background_process_removed(ev: dict):
 if __name__ == '__main__':
     # Run dev server. Make sure this endpoint is reachable by your Plex server.
     # Cloud Run injects $PORT; prefer it if present.
-    port = int(os.environ.get('PORT') or os.environ.get('PLEX_WEBHOOK_PORT', '8000'))
+    port = _resolve_listen_port()
     APP.run(host='0.0.0.0', port=port)
 
 
