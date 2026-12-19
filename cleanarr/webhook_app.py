@@ -277,6 +277,27 @@ def _env_int_clamped(name: str, default: int, min_value: int, max_value: int) ->
         return max_value
     return value
 
+
+def _resolve_listen_port(default: int = 8000) -> int:
+    for name in ('PORT', 'PLEX_WEBHOOK_PORT'):
+        raw = os.environ.get(name)
+        if raw is None or str(raw).strip() == '':
+            continue
+        try:
+            port = int(str(raw).strip())
+        except ValueError:
+            logger.warning(
+                f"Invalid port for {name}={raw!r}; expected integer in 1-65535, using default={default}"
+            )
+            return default
+        if not (1 <= port <= 65535):
+            logger.warning(
+                f"Invalid port for {name}={raw!r}; expected integer in 1-65535, using default={default}"
+            )
+            return default
+        return port
+    return default
+
 # If set to 'true', webhook will attempt to run the same deletion logic as cleanarr
 # Use an opt-in environment variable to avoid surprising deletions.
 ENABLE_WEBHOOK_DELETIONS = os.environ.get('PLEX_WEBHOOK_ENABLE_DELETIONS', 'false').lower() in ('1','true','yes')
@@ -2793,7 +2814,7 @@ def _background_process_removed(ev: dict):
 if __name__ == '__main__':
     # Run dev server. Make sure this endpoint is reachable by your Plex server.
     # Cloud Run injects $PORT; prefer it if present.
-    port = int(os.environ.get('PORT') or os.environ.get('PLEX_WEBHOOK_PORT', '8000'))
+    port = _resolve_listen_port()
     APP.run(host='0.0.0.0', port=port)
 
 
