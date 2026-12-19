@@ -135,6 +135,29 @@ def _env_csv_set(*keys, default=""):
     }
 
 
+MAX_GRACE_DAYS = 36500  # ~100 years; safely below datetime/timedelta overflow limits
+
+
+def _parse_grace_days():
+    value = max(0, _env_int("CLEANARR_GRACE_DAYS", default=0))
+    if value > MAX_GRACE_DAYS:
+        logger.warning(
+            f"Clamping CLEANARR_GRACE_DAYS={value} to maximum safe value {MAX_GRACE_DAYS}"
+        )
+        return MAX_GRACE_DAYS
+    return value
+
+
+def _grace_period_expired(first, now, grace_days):
+    """Return whether grace_days have elapsed between first and now without overflowing."""
+    if grace_days <= 0:
+        return True
+    try:
+        return now >= first + timedelta(days=grace_days)
+    except OverflowError:
+        return False
+
+
 CONFIG = {
     "media_source": (
         _get_env("CLEANARR_MEDIA_SOURCE", default="plex") or "plex"
@@ -258,7 +281,7 @@ CONFIG = {
         "CLEANARR_TRANSMISSION_IO_ERROR_STATE_FILE",
         default="/logs/transmission-io-error-state.json",
     ),
-    "grace_days": max(0, _env_int("CLEANARR_GRACE_DAYS", default=0)),
+    "grace_days": _parse_grace_days(),
     "leaving_soon_collection": _get_env("CLEANARR_LEAVING_SOON_COLLECTION"),
     "leaving_soon_state_file": _get_env(
         "CLEANARR_LEAVING_SOON_STATE_FILE",
@@ -749,7 +772,7 @@ class MediaCleanup:
                 record = state[key]
                 if not CONFIG.get("dry_run"):
                     self._save_leaving_soon_state(state)
-            expired = now >= first + timedelta(days=grace_days)
+            expired = _grace_period_expired(first, now, grace_days)
             return expired
 
     def record_removed_event(self, key, title, media_type, arr_id, rating_key=None, **details):
@@ -887,7 +910,8 @@ class MediaCleanup:
                     first = first.replace(tzinfo=timezone.utc)
             except (KeyError, TypeError, ValueError):
                 continue
-            if now < first + timedelta(days=int(CONFIG.get("grace_days", 0) or 0)):
+            grace_days = max(0, int(CONFIG.get("grace_days", 0) or 0))
+            if not _grace_period_expired(first, now, grace_days):
                 continue
 
             media_type = record.get("media_type")

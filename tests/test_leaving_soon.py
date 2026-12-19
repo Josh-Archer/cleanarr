@@ -61,6 +61,29 @@ class TestLeavingSoonState(unittest.TestCase):
         with open(self.state_path, encoding="utf-8") as state_file:
             self.assertEqual(json.load(state_file), {})
 
+    def test_huge_grace_days_does_not_overflow(self):
+        key = "plex:123"
+        old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        for huge in (3000000, 1000000000):
+            with self.subTest(grace_days=huge):
+                with open(self.state_path, "w", encoding="utf-8") as state_file:
+                    json.dump({
+                        key: old,
+                        "removed:1": {
+                            "first_eligible": old,
+                            "source": "removed_event",
+                            "media_type": "movie",
+                            "arr_id": 1,
+                        },
+                    }, state_file)
+                cleanup.CONFIG["grace_days"] = huge
+                self.assertFalse(
+                    self.cleaner.leaving_soon_allows_delete(key, "Example", 123)
+                )
+                self.cleaner._finalize_removed_events()
+                with open(self.state_path, encoding="utf-8") as state_file:
+                    self.assertIn("removed:1", json.load(state_file))
+
     def test_zero_grace_preserves_immediate_delete_without_state(self):
         cleanup.CONFIG["grace_days"] = 0
         self.assertTrue(self.cleaner.leaving_soon_allows_delete("plex:123", "Example", 123))
