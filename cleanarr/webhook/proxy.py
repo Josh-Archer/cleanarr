@@ -55,6 +55,11 @@ JELLYFIN_WEBHOOK_SECRET_PREVIOUS = os.environ.get("JELLYFIN_WEBHOOK_SECRET_PREVI
 EMBY_WEBHOOK_SECRET = os.environ.get("EMBY_WEBHOOK_SECRET", "")
 EMBY_WEBHOOK_SECRET_PREVIOUS = os.environ.get("EMBY_WEBHOOK_SECRET_PREVIOUS", "")
 
+# Maximum accepted webhook request body size (10 MiB). Large enough for
+# Plex multipart/form-data webhooks with embedded thumbnails, while preventing
+# unbounded memory reads from oversized Content-Length headers.
+MAX_WEBHOOK_BODY_BYTES = 10 * 1024 * 1024
+
 
 def _queue_url() -> str:
     return os.environ.get("CLEANARR_WEBHOOK_QUEUE_URL", "").strip()
@@ -726,11 +731,31 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        try:
-            content_len = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
+        raw_content_length = self.headers.get("Content-Length")
+        if raw_content_length is None:
             content_len = 0
-        body = self.rfile.read(content_len)
+        else:
+            try:
+                content_len = int(raw_content_length.strip())
+            except ValueError:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","message":"Invalid Content-Length"}\n')
+                return
+            if content_len < 0:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","message":"Invalid Content-Length"}\n')
+                return
+            if content_len > MAX_WEBHOOK_BODY_BYTES:
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","message":"Payload Too Large"}\n')
+                return
+        body = self.rfile.read(content_len) if content_len > 0 else b""
         content_type = self.headers.get("Content-Type", "application/json")
         query = dict(parse_qsl(parsed_url.query, keep_blank_values=True))
 
