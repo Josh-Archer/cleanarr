@@ -13,7 +13,12 @@ if repo_root not in sys.path:
 os.environ["CLEANARR_LOG_FILE"] = os.path.join(tempfile.gettempdir(), "cleanarr_test.log")
 
 from cleanarr import cleanup as cleanarr  # noqa: E402
-from cleanarr.adapters.servarr import ServarrClient  # noqa: E402
+from cleanarr.adapters.servarr import (  # noqa: E402
+    MAX_ARR_RETRY_ATTEMPTS,
+    MAX_ARR_RETRY_BACKOFF_SECONDS,
+    ServarrClient,
+    _retry_delay,
+)
 
 
 def _ok(payload):
@@ -73,6 +78,48 @@ class TestServarrRetry(unittest.TestCase):
                 patch("cleanarr.adapters.servarr.time.sleep"):
             client.request("tag")
         self.assertEqual(session.get.call_count, 2)
+
+    def test_huge_retry_attempts_clamps_warns_and_marks_unreachable(self):
+        """Issue #156: huge ARR_RETRY_ATTEMPTS must clamp instead of overflowing backoff."""
+        client, session = _client(requests.exceptions.ConnectionError("down"))
+        with patch.dict(os.environ, {"ARR_RETRY_ATTEMPTS": "5000"}), \
+                patch("cleanarr.adapters.servarr.time.sleep") as sleep, \
+                patch("cleanarr.adapters.servarr.logger.warning") as warn:
+            result = client.request("movie")
+        self.assertIsNone(result)
+        self.assertTrue(client.last_failure_unreachable)
+        self.assertEqual(session.get.call_count, MAX_ARR_RETRY_ATTEMPTS)
+        self.assertEqual(sleep.call_count, MAX_ARR_RETRY_ATTEMPTS - 1)
+        clamp_warnings = [
+            call.args[0]
+            for call in warn.call_args_list
+            if "ARR_RETRY_ATTEMPTS=5000" in str(call.args[0])
+        ]
+        self.assertEqual(len(clamp_warnings), 1)
+
+    def test_retry_attempts_zero_negative_and_non_numeric(self):
+        for raw_value, expected_calls in [("0", 1), ("-5", 1), ("invalid", 5)]:
+            with self.subTest(ARR_RETRY_ATTEMPTS=raw_value):
+                client, session = _client(requests.exceptions.ConnectionError("down"))
+                with patch.dict(os.environ, {"ARR_RETRY_ATTEMPTS": raw_value}), \
+                        patch("cleanarr.adapters.servarr.time.sleep"):
+                    self.assertIsNone(client.request("tag"))
+                self.assertEqual(session.get.call_count, expected_calls)
+                self.assertTrue(client.last_failure_unreachable)
+
+    def test_mutation_keeps_default_three_attempts(self):
+        session = MagicMock()
+        session.delete.side_effect = requests.exceptions.ConnectionError("down")
+        client = ServarrClient("Radarr", {"baseurl": "http://r", "apikey": "k"}, session=session)
+        with patch.dict(os.environ, {"ARR_RETRY_ATTEMPTS": "5000"}), \
+                patch("cleanarr.adapters.servarr.time.sleep"):
+            self.assertIsNone(client.request("movie/1", method="DELETE"))
+        self.assertEqual(session.delete.call_count, 3)
+        self.assertTrue(client.last_failure_unreachable)
+
+    def test_retry_delay_never_overflows(self):
+        self.assertEqual(_retry_delay(1.5, 5000), MAX_ARR_RETRY_BACKOFF_SECONDS)
+        self.assertEqual(_retry_delay(1e300, 20), MAX_ARR_RETRY_BACKOFF_SECONDS)
 
 
 class TestCleanupSkipsWhenArrUnreachable(unittest.TestCase):

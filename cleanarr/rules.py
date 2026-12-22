@@ -268,7 +268,7 @@ def default_ruleset(
                 "id": "protect-seerr",
                 "name": "Keep media covered by an eligible Seerr request",
                 "description": (
-                    "Keep a matching pending or approved Seerr request inside the "
+                    "Keep a matching pending, approved, or completed Seerr request inside the "
                     "window, or from a protected requester. Disabled unless Seerr "
                     "protection is enabled. Unreachable Seerr matches this keep rule."
                 ),

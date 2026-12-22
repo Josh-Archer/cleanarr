@@ -95,6 +95,13 @@ class CleanupEnvIntTests(unittest.TestCase):
                     f"Expected warning for CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS={raw!r}, got {messages!r}",
                 )
 
+    def test_huge_grace_days_clamped_to_max(self):
+        for raw in ("3000000", "1000000000"):
+            with self.subTest(raw=raw):
+                with mock.patch.dict(os.environ, {"CLEANARR_GRACE_DAYS": raw}):
+                    mod = _load()
+                    self.assertEqual(mod.CONFIG["grace_days"], mod.MAX_GRACE_DAYS)
+
 
 if __name__ == "__main__":
     unittest.main()

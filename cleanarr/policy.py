@@ -475,6 +475,9 @@ def repeated_io_error_disposition(*, count, threshold, active, dry_run) -> str:
 # is year 5138, so a live Seerr timestamp above the cutoff is millis.
 _EPOCH_MILLIS_THRESHOLD = 10**11
 _SEERR_CLOCK_SKEW_SECONDS = 3600
+_SEERR_PROTECTING_STATUSES = frozenset({"1", "2", "5", "pending", "approved", "completed"})
+_SEERR_DECLINED_STATUSES = frozenset({"3", "declined"})
+_SEERR_FAILED_STATUSES = frozenset({"4", "failed"})
 
 
 def _coerce_seerr_window_days(window_days: object) -> int | None:
@@ -547,13 +550,18 @@ def is_seerr_request_eligible(
     if not isinstance(request, dict):
         return False, "invalid_request"
 
-    # Status: 1 = Pending Approval, 2 = Approved, 3 = Declined
+    # Seerr MediaRequestStatus: 1 = Pending, 2 = Approved, 3 = Declined,
+    # 4 = Failed, 5 = Completed. Seerr marks a request Completed once its
+    # media is available, so Completed must keep protecting it (cleanarr#129).
     status = request.get("status")
     if status is None:
         return False, "missing_status"
-    if status == 3 or str(status).strip().lower() in {"declined", "3"}:
+    status_text = str(status).strip().lower()
+    if status_text in _SEERR_DECLINED_STATUSES:
         return False, "declined"
-    if str(status).strip().lower() not in {"1", "2", "pending", "approved"}:
+    if status_text in _SEERR_FAILED_STATUSES:
+        return False, "failed"
+    if status_text not in _SEERR_PROTECTING_STATUSES:
         return False, f"invalid_status:{status}"
 
     requested_by = request.get("requestedBy") or {}
