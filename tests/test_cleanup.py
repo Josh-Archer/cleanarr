@@ -1,4 +1,5 @@
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
@@ -7,7 +8,7 @@ import os
 import tempfile
 import json
 import requests
-from transmission_rpc import Torrent as RpcTorrent
+from transmission_rpc import Status as RpcStatus, Torrent as RpcTorrent
 
 # Ensure we can import the local package
 repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1330,6 +1331,62 @@ class TestMediaCleanup(unittest.TestCase):
         with patch.object(self.cleanup, "_stale_torrent_has_arr_import", return_value=True):
             self.cleanup.remove_stale_torrents()
         self.cleanup.transmission.remove_torrent.assert_called_once_with(308, delete_data=False)
+
+    def _rpc_torrent(self, torrent_id, status, *, hours_ago, percent_done, peers=0):
+        return RpcTorrent(fields={
+            "id": torrent_id, "name": f"Example.Show.S01E{torrent_id:02d}", "status": status,
+            "addedDate": int((datetime.now(timezone.utc) - timedelta(hours=hours_ago)).timestamp()),
+            "percentDone": percent_done, "rateDownload": 0, "peersConnected": peers,
+            "downloadDir": "/media/downloads/sonarr", "labels": ["sonarr"],
+        })
+
+    def test_stale_cleanup_keeps_queued_and_active_rpc_torrents(self):
+        """cleanarr#135: Status enum torrents with no peers must not be deleted."""
+        cleanarr.CONFIG.update({"stale_torrent_require_import": False, "stale_torrent_hours": 8})
+        torrents = [
+            self._rpc_torrent(1, 6, hours_ago=1, percent_done=1.0),   # seeding
+            self._rpc_torrent(2, 5, hours_ago=1, percent_done=1.0),   # seed pending
+            self._rpc_torrent(3, 4, hours_ago=0, percent_done=0.0),   # downloading, no peers yet
+            self._rpc_torrent(4, 3, hours_ago=0, percent_done=0.0),   # download pending
+            self._rpc_torrent(5, 2, hours_ago=0, percent_done=0.3),   # checking
+            self._rpc_torrent(6, 1, hours_ago=0, percent_done=0.3),   # check pending
+        ]
+        self.assertEqual(torrents[0].status, "seeding")
+        self.cleanup.transmission.get_torrents.return_value = torrents
+        self.cleanup.remove_stale_torrents()
+        self.cleanup.transmission.remove_torrent.assert_not_called()
+
+    def test_stale_cleanup_still_removes_stopped_and_stale_rpc_torrents(self):
+        """Stopped no-peer torrents and old incomplete ones are still cleaned up."""
+        cleanarr.CONFIG.update({"stale_torrent_require_import": False, "stale_torrent_hours": 8})
+        stopped = self._rpc_torrent(10, 0, hours_ago=1, percent_done=1.0)
+        stale_incomplete = self._rpc_torrent(11, 4, hours_ago=24, percent_done=0.5, peers=3)
+        self.cleanup.transmission.get_torrents.return_value = [stopped, stale_incomplete]
+        self.cleanup.remove_stale_torrents()
+        self.assertEqual(
+            self.cleanup.transmission.remove_torrent.call_args_list,
+            [unittest.mock.call(10, delete_data=True), unittest.mock.call(11, delete_data=True)],
+        )
+
+    def test_stale_cleanup_keeps_torrent_with_unknown_status(self):
+        cleanarr.CONFIG.update({"stale_torrent_require_import": False, "stale_torrent_hours": 8})
+        odd = self._make_torrent(torrent_id=12, name="Odd", download_dir="/media/downloads/sonarr",
+                                 status="paused-by-plugin", added_hours_ago=48, percent_done=0.1)
+        self.cleanup.transmission.get_torrents.return_value = [odd]
+        self.cleanup.remove_stale_torrents()
+        self.cleanup.transmission.remove_torrent.assert_not_called()
+
+    def test_torrent_status_name_normalizes_enum_int_and_string(self):
+        from cleanarr.adapters.transmission import torrent_status_name
+        cases = [
+            (RpcStatus.SEEDING, "seeding"), (RpcStatus.DOWNLOAD_PENDING, "download pending"),
+            (0, "stopped"), (6, "seeding"), ("Checking", "checking"),
+            ("seed_pending", "seed pending"), (7, None), (True, None), (None, None),
+            ("bogus", None),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(torrent_status_name(SimpleNamespace(status=raw)), expected)
 
     def test_import_verified_stale_cleanup_keeps_incomplete_torrent(self):
         cleanarr.CONFIG.update({

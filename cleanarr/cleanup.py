@@ -40,6 +40,9 @@ from cleanarr.adapters.transmission import (
     get_torrent_category as _get_torrent_category,
     iter_expected_incomplete_names as _iter_expected_incomplete_names,
     normalize_incomplete_name as _normalize_incomplete_name,
+    ACTIVE_TORRENT_STATUSES,
+    QUEUED_TORRENT_STATUSES,
+    torrent_status_name,
     transmission_labels,
 )
 from cleanarr.policy import (
@@ -141,6 +144,29 @@ def _env_csv_set(*keys, default=""):
         for value in raw.split(",")
         if value.strip()
     }
+
+
+MAX_GRACE_DAYS = 36500  # ~100 years; safely below datetime/timedelta overflow limits
+
+
+def _parse_grace_days():
+    value = max(0, _env_int("CLEANARR_GRACE_DAYS", default=0))
+    if value > MAX_GRACE_DAYS:
+        logger.warning(
+            f"Clamping CLEANARR_GRACE_DAYS={value} to maximum safe value {MAX_GRACE_DAYS}"
+        )
+        return MAX_GRACE_DAYS
+    return value
+
+
+def _grace_period_expired(first, now, grace_days):
+    """Return whether grace_days have elapsed between first and now without overflowing."""
+    if grace_days <= 0:
+        return True
+    try:
+        return now >= first + timedelta(days=grace_days)
+    except OverflowError:
+        return False
 
 
 CONFIG = {
@@ -266,7 +292,7 @@ CONFIG = {
         "CLEANARR_TRANSMISSION_IO_ERROR_STATE_FILE",
         default="/logs/transmission-io-error-state.json",
     ),
-    "grace_days": max(0, _env_int("CLEANARR_GRACE_DAYS", default=0)),
+    "grace_days": _parse_grace_days(),
     "leaving_soon_collection": _get_env("CLEANARR_LEAVING_SOON_COLLECTION"),
     "leaving_soon_state_file": _get_env(
         "CLEANARR_LEAVING_SOON_STATE_FILE",
@@ -646,20 +672,39 @@ class MediaCleanup:
         if category == "errors":
             self._mark_partial_failure()
 
-    def _load_leaving_soon_state(self):
+    def _read_leaving_soon_state(self):
+        """Return ``(state, ok)`` for the Leaving Soon state file.
+
+        A missing file (or no configured path) is an empty, valid state. A
+        file that cannot be read or parsed, or that does not hold a JSON
+        object, returns ``({}, False)`` and records an error. Callers must not
+        write state back after a failed read: saving the empty fallback would
+        overwrite every grace clock and pending ``removed_event`` record.
+        """
         path = CONFIG.get("leaving_soon_state_file")
         if not path:
-            return {}
+            return {}, True
         try:
             with open(path, encoding="utf-8") as state_file:
                 value = json.load(state_file)
-            return value if isinstance(value, dict) else {}
         except FileNotFoundError:
-            return {}
+            return {}, True
         except Exception as exc:
             logger.error(f"Failed to load Leaving Soon state: {exc}")
             self._record_summary("errors", f"Leaving Soon state load failed: {exc}")
-            return {}
+            return {}, False
+        if not isinstance(value, dict):
+            message = (
+                "Leaving Soon state load failed: expected a JSON object, "
+                f"got {type(value).__name__}"
+            )
+            logger.error(message)
+            self._record_summary("errors", message)
+            return {}, False
+        return value, True
+
+    def _load_leaving_soon_state(self):
+        return self._read_leaving_soon_state()[0]
 
     def _save_leaving_soon_state(self, state):
         path = CONFIG.get("leaving_soon_state_file")
@@ -708,7 +753,15 @@ class MediaCleanup:
             return True
         now = datetime.now(timezone.utc)
         with _LEAVING_SOON_LOCK:
-            state = self._load_leaving_soon_state()
+            state, loaded = self._read_leaving_soon_state()
+            if not loaded:
+                # Fail closed: keep the item in grace and leave the unreadable
+                # file alone so existing grace clocks are not overwritten.
+                logger.warning(
+                    f"Keeping {title} in Leaving Soon grace: state file unreadable; "
+                    "not deleting and not rewriting state"
+                )
+                return False
             record = state.get(key)
             timestamp = record.get("first_eligible") if isinstance(record, dict) else record
             if not isinstance(timestamp, str):
@@ -730,7 +783,7 @@ class MediaCleanup:
                 record = state[key]
                 if not CONFIG.get("dry_run"):
                     self._save_leaving_soon_state(state)
-            expired = now >= first + timedelta(days=grace_days)
+            expired = _grace_period_expired(first, now, grace_days)
             return expired
 
     def record_removed_event(self, key, title, media_type, arr_id, rating_key=None, **details):
@@ -739,7 +792,13 @@ class MediaCleanup:
             return
         now = datetime.now(timezone.utc).isoformat()
         with _LEAVING_SOON_LOCK:
-            state = self._load_leaving_soon_state()
+            state, loaded = self._read_leaving_soon_state()
+            if not loaded:
+                logger.error(
+                    f"Not recording removal of {title} ({key}): Leaving Soon state "
+                    "file unreadable; existing state left untouched"
+                )
+                return
             record = state.get(key)
             if isinstance(record, str):
                 record = {"first_eligible": record}
@@ -831,7 +890,10 @@ class MediaCleanup:
         if CONFIG.get("dry_run"):
             return
         with _LEAVING_SOON_LOCK:
-            state = self._load_leaving_soon_state()
+            state, loaded = self._read_leaving_soon_state()
+            if not loaded:
+                logger.warning("Skipping Leaving Soon pruning: state file unreadable; left untouched")
+                return
             retained = {
                 key: value for key, value in state.items()
                 if key in self._leaving_soon_eligible
@@ -859,7 +921,8 @@ class MediaCleanup:
                     first = first.replace(tzinfo=timezone.utc)
             except (KeyError, TypeError, ValueError):
                 continue
-            if now < first + timedelta(days=int(CONFIG.get("grace_days", 0) or 0)):
+            grace_days = max(0, int(CONFIG.get("grace_days", 0) or 0))
+            if not _grace_period_expired(first, now, grace_days):
                 continue
 
             media_type = record.get("media_type")
@@ -1726,52 +1789,61 @@ class MediaCleanup:
                     best, best_idx = s, idx
         return best
 
+    @staticmethod
+    def _normalize_series_title(title):
+        """Loose title key: drop parentheticals, a leading 'the', and non-alphanumerics."""
+        t = str(title or "").lower()
+        t = re.sub(r"\(.*?\)", "", t)
+        t = re.sub(r"^\s*the\s+", "", t)
+        return re.sub(r"[^a-z0-9]", "", t)
+
     def match_episode_to_sonarr(self, episode):
-        """Match a Plex episode to Sonarr."""
-        logger.info(f"Matching episode to Sonarr: {episode['show_title']} S{episode['season']}E{episode['episode']}")
-        series_list = self.get_sonarr_series()
+        """Match a Plex episode to Sonarr.
+
+        Fails closed (cleanarr#131): a wrong match deletes another series'
+        episode, so only the series folder in the file path, an exact title,
+        or a single non-empty normalized title count. There is no substring
+        fallback.
+        """
+        show_title = str(episode.get("show_title") or "").strip()
+        logger.info(f"Matching episode to Sonarr: {show_title or '<no title>'} S{episode.get('season')}E{episode.get('episode')}")
+        series_list = self.get_sonarr_series() or []
         # Prefer stable identity: the Sonarr series folder appearing in the file path
         series = self._match_series_by_path(series_list, episode.get("file"))
         if series:
-            logger.info(f"Matched by series path: Sonarr='{series.get('title')}' for '{episode['show_title']}'")
+            logger.info(f"Matched by series path: Sonarr='{series.get('title')}' for '{show_title}'")
+        if not series and not show_title:
+            logger.warning("Episode has no show title and no matching series path; skipping")
+            return None
         # Exact title match next
         if not series:
-            series = next((s for s in series_list if (s.get("title") or "").lower() == episode["show_title"].lower()), None)
+            series = next((s for s in series_list if (s.get("title") or "").strip().lower() == show_title.lower()), None)
         if not series:
-            # Log candidate titles for debugging
             try:
                 candidate_titles = [s.get("title", "") for s in series_list]
                 logger.debug(f"Sonarr series titles ({len(candidate_titles)}): {candidate_titles[:50]}")
             except Exception:
                 logger.debug("Failed to enumerate Sonarr series for debug output")
 
-            # Fallback: try normalized comparisons (strip punctuation, leading 'the', and parenthetical years)
-            def normalize(t):
-                t = (t or "").lower()
-                # remove content in parentheses (years)
-                t = re.sub(r"\(.*?\)", "", t)
-                # remove leading 'the '
-                t = re.sub(r"^the\s+", "", t)
-                # remove non-alphanumeric
-                t = re.sub(r"[^a-z0-9]", "", t)
-                return t.strip()
-
-            target_norm = normalize(episode["show_title"])
-            # try exact normalized match
-            series = next((s for s in series_list if normalize(s.get("title")) == target_norm), None)
-            if series:
-                logger.info(f"Matched by normalized title fallback: Sonarr='{series.get('title')}' for Plex='{episode['show_title']}'")
-            else:
-                # try containment both ways
-                series = next((s for s in series_list if target_norm in normalize(s.get("title")) or normalize(s.get("title")) in target_norm), None)
-                if series:
-                    logger.info(f"Matched by normalized containment: Sonarr='{series.get('title')}' for Plex='{episode['show_title']}'")
-                else:
-                    logger.warning(f"Series not found in Sonarr after fallback: {episode['show_title']}")
-                    return None
+            target_norm = self._normalize_series_title(show_title)
+            if not target_norm:
+                logger.warning(f"Series not found in Sonarr (title has no comparable characters): {show_title}")
+                return None
+            candidates = [s for s in series_list if self._normalize_series_title(s.get("title")) == target_norm]
+            if len(candidates) > 1:
+                logger.warning(
+                    f"Series match ambiguous in Sonarr for '{show_title}': "
+                    f"{[s.get('title') for s in candidates]}; skipping"
+                )
+                return None
+            if not candidates:
+                logger.warning(f"Series not found in Sonarr: {show_title}")
+                return None
+            series = candidates[0]
+            logger.info(f"Matched by normalized title fallback: Sonarr='{series.get('title')}' for Plex='{show_title}'")
         sonarr_episode = self.get_sonarr_episode(series["id"], episode["season"], episode["episode"])
         if not sonarr_episode:
-            logger.warning(f"Episode not found in Sonarr: {episode['show_title']} S{episode['season']}E{episode['episode']}")
+            logger.warning(f"Episode not found in Sonarr: {show_title} S{episode['season']}E{episode['episode']}")
             return None
         return {
             "series": series,
@@ -2594,8 +2666,16 @@ class MediaCleanup:
                     
                     # Check if torrent is queued to start downloading
                     # Status values: 0=stopped, 1=check pending, 2=checking, 3=download pending, 4=downloading, 5=seed pending, 6=seeding
-                    is_queued = torrent.status in [1, 2, 3]  # check pending, checking, download pending
-                    is_active_status = torrent.status in [4, 5, 6]  # downloading, seed pending, seeding
+                    # transmission-rpc returns a Status str enum ("seeding", ...),
+                    # not the raw int codes, so normalize before classifying.
+                    status_name = torrent_status_name(torrent)
+                    if status_name is None:
+                        logger.warning(
+                            f"Keeping torrent {torrent.name}: unrecognized status {torrent.status!r}"
+                        )
+                        continue
+                    is_queued = status_name in QUEUED_TORRENT_STATUSES
+                    is_active_status = status_name in ACTIVE_TORRENT_STATUSES
 
                     # Log torrent details for debugging
                     logger.debug(f"Torrent {torrent.name}: Age = {age}, Percent Done = {torrent.percent_done * 100:.1f}%, Download Rate = {torrent.rate_download} B/s, Status = {torrent.status}")
@@ -2605,7 +2685,7 @@ class MediaCleanup:
                         # means disposable. Require a complete, stopped torrent
                         # and an exact release-title match in the owning Arr's
                         # import history before removing its Transmission record.
-                        if not is_complete or torrent.status not in (0, "stopped") or age <= stale_threshold:
+                        if not is_complete or status_name != "stopped" or age <= stale_threshold:
                             logger.debug(
                                 f"Keeping torrent {torrent.name}: import-verified cleanup requires "
                                 "a completed, stopped torrent older than the stale threshold"

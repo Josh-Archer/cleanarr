@@ -57,6 +57,49 @@ class WebhookEnvIntTests(unittest.TestCase):
                     mod = importlib.reload(webhook_app)
                 self.assertEqual(mod.CLEANARR_DEFAULTS['transmission']['port'], good_port)
 
+    def test_invalid_port_env_falls_back_to_default(self):
+        for raw in ('abc', '-1', '0', '65536', '70000'):
+            with self.subTest(PORT=raw):
+                with patch.dict(os.environ, {'PORT': raw}, clear=True):
+                    self.assertEqual(webhook_app._resolve_listen_port(), 8000)
+
+    def test_invalid_plex_webhook_port_falls_back_to_default(self):
+        for raw in ('abc', '-1', '0', '65536', '70000'):
+            with self.subTest(PLEX_WEBHOOK_PORT=raw):
+                with patch.dict(os.environ, {'PLEX_WEBHOOK_PORT': raw}, clear=True):
+                    self.assertEqual(webhook_app._resolve_listen_port(), 8000)
+
+    def test_valid_port_and_fallback_precedence(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(webhook_app._resolve_listen_port(), 8000)
+        with patch.dict(os.environ, {'PORT': '18080', 'PLEX_WEBHOOK_PORT': '9000'}, clear=True):
+            self.assertEqual(webhook_app._resolve_listen_port(), 18080)
+        with patch.dict(os.environ, {'PLEX_WEBHOOK_PORT': '18080'}, clear=True):
+            self.assertEqual(webhook_app._resolve_listen_port(), 18080)
+        with patch.dict(os.environ, {'PORT': '1'}, clear=True):
+            self.assertEqual(webhook_app._resolve_listen_port(), 1)
+        with patch.dict(os.environ, {'PORT': '65535'}, clear=True):
+            self.assertEqual(webhook_app._resolve_listen_port(), 65535)
+
+    def test_webhook_entrypoint_uses_resolved_port(self):
+        from apps.webhook import main as webhook_main
+
+        for env, expected_port in (
+            ({'PORT': 'abc'}, 8000),
+            ({'PORT': '70000'}, 8000),
+            ({'PLEX_WEBHOOK_PORT': '-1'}, 8000),
+            ({'PORT': '18080'}, 18080),
+        ):
+            with self.subTest(env=env):
+                with (
+                    patch.dict(os.environ, env, clear=True),
+                    patch.object(webhook_main, '_start_background_threads') as start_threads,
+                    patch.object(webhook_main.APP, 'run') as app_run,
+                ):
+                    webhook_main.main()
+                start_threads.assert_called_once()
+                app_run.assert_called_once_with(host='0.0.0.0', port=expected_port)
+
 
 if __name__ == '__main__':
     unittest.main()

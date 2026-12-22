@@ -1,7 +1,9 @@
 import json
+import re
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
 # Ensure we can import the local package
 import sys
@@ -321,3 +323,109 @@ class TestDryRunReportShape(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestEmbeddedSecretRedaction(unittest.TestCase):
+    """Secrets inside longer strings and URLs are redacted (#139)."""
+
+    ENV = {
+        "CLEANARR_PLEX_TOKEN": "plextoken-xyz123456",
+        "CLEANARR_LIDARR_APIKEY": "lidarrkey0123456789",
+        "CLEANARR_TRANSMISSION_PASSWORD": "transpass-abcdef",
+        "CF_ACCESS_CLIENT_SECRET": "cf-access-secret-0001",
+        "JELLYFIN_WEBHOOK_SECRET_PREVIOUS": "jf-prev-secret-0002",
+        "TARGET_PLEX_USER_TOKENS_JSON": '{"alice": "alice-plex-token-77"}',
+    }
+
+    def setUp(self):
+        self._saved = {name: os.environ.get(name) for name in self.ENV}
+        os.environ.update(self.ENV)
+
+    def tearDown(self):
+        for name, value in self._saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+    def test_env_secret_inside_longer_string_is_redacted(self):
+        out = reporting.redact_sensitive_data(
+            {
+                "error": "auth failed for password transpass-abcdef on transmission:9091",
+                "nested": ["lidarr said lidarrkey0123456789 is invalid"],
+                "cf": "cf-access-secret-0001",
+                "prev": "header jf-prev-secret-0002",
+                "alice": "switching to alice-plex-token-77",
+            }
+        )
+        dumped = json.dumps(out)
+        for secret in self.ENV.values():
+            self.assertNotIn(secret, dumped)
+        self.assertNotIn("alice-plex-token-77", dumped)
+        self.assertEqual(out["alice"], "switching to [REDACTED]")
+        self.assertEqual(
+            out["error"], "auth failed for password [REDACTED] on transmission:9091"
+        )
+        self.assertEqual(out["cf"], "[REDACTED]")
+
+    def test_credential_query_params_are_masked(self):
+        out = reporting.redact_sensitive_data(
+            {
+                "plex": "GET http://plex:32400/library?X-Plex-Token=plextoken-xyz123456 failed",
+                "sonarr": "http://sonarr/api/v3/series?apikey=abcdefabcdef1234&id=5",
+                "other": "https://x/cb?access_token=zz9&client_secret=q#frag",
+                "safe": "http://radarr/api/v3/movie?id=7&monitored=true",
+            }
+        )
+        self.assertEqual(
+            out["plex"], "GET http://plex:32400/library?X-Plex-Token=[REDACTED] failed"
+        )
+        self.assertEqual(
+            out["sonarr"], "http://sonarr/api/v3/series?apikey=[REDACTED]&id=5"
+        )
+        self.assertEqual(
+            out["other"], "https://x/cb?access_token=[REDACTED]&client_secret=[REDACTED]#frag"
+        )
+        self.assertEqual(out["safe"], "http://radarr/api/v3/movie?id=7&monitored=true")
+
+    def test_short_secret_values_only_redacted_on_exact_match(self):
+        out = reporting.redact_sensitive_data(
+            {"authorization": "bearer", "note": "bearer tokens are rotated", "v": "bearer"}
+        )
+        self.assertEqual(out["authorization"], "[REDACTED]")
+        self.assertEqual(out["v"], "[REDACTED]")
+        self.assertEqual(out["note"], "bearer tokens are rotated")
+
+    def test_payload_key_secret_redacted_inside_other_strings(self):
+        out = reporting.redact_sensitive_data(
+            {"api_key": "payload-key-123456", "msg": "used payload-key-123456 here"}
+        )
+        self.assertEqual(out["msg"], "used [REDACTED] here")
+
+
+class TestSensitiveEnvVarList(unittest.TestCase):
+    """Every credential env var the code reads must be in SENSITIVE_ENV_VARS (#139)."""
+
+    _NAME_RE = re.compile(r'["\']([A-Z][A-Z0-9_]*)["\']')
+    _CREDENTIAL_RE = re.compile(r"(APIKEY|API_KEY|TOKEN|SECRET|PASSWORD)")
+    _NOT_CREDENTIAL_RE = re.compile(r"_(URL|FILE|ID|USERNAME|USER)$")
+
+    def _credential_env_names_in_source(self):
+        root = Path(reporting.__file__).resolve().parent
+        names = set()
+        for path in list(root.rglob("*.py")) + list((root.parent / "apps").rglob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            for call in re.finditer(
+                r"(?:_get_env|os\.environ\.get|os\.getenv|environ\[)\s*\(?([^)\]]*)",
+                text,
+            ):
+                for name in self._NAME_RE.findall(call.group(1)):
+                    if self._CREDENTIAL_RE.search(name) and not self._NOT_CREDENTIAL_RE.search(name):
+                        names.add(name)
+        return names
+
+    def test_source_credential_env_vars_are_redacted(self):
+        found = self._credential_env_names_in_source()
+        self.assertIn("CLEANARR_TRANSMISSION_PASSWORD", found)  # scanner sanity
+        missing = sorted(found - set(reporting.SENSITIVE_ENV_VARS))
+        self.assertEqual(missing, [], f"add to reporting.SENSITIVE_ENV_VARS: {missing}")

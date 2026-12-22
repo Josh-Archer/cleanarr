@@ -18,6 +18,11 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from cleanarr.webhook.auth import extract_token, verify_from_http
+from cleanarr.webhook.paths import (
+    IGNORED_PATH_PREFIXES_ENV,
+    matching_prefix,
+    parse_ignored_prefixes,
+)
 
 LOG = logging.getLogger("cleanarr-webhook-proxy")
 logging.basicConfig(level=logging.INFO)
@@ -50,6 +55,11 @@ JELLYFIN_WEBHOOK_SECRET_PREVIOUS = os.environ.get("JELLYFIN_WEBHOOK_SECRET_PREVI
 EMBY_WEBHOOK_SECRET = os.environ.get("EMBY_WEBHOOK_SECRET", "")
 EMBY_WEBHOOK_SECRET_PREVIOUS = os.environ.get("EMBY_WEBHOOK_SECRET_PREVIOUS", "")
 
+# Maximum accepted webhook request body size (10 MiB). Large enough for
+# Plex multipart/form-data webhooks with embedded thumbnails, while preventing
+# unbounded memory reads from oversized Content-Length headers.
+MAX_WEBHOOK_BODY_BYTES = 10 * 1024 * 1024
+
 
 def _queue_url() -> str:
     return os.environ.get("CLEANARR_WEBHOOK_QUEUE_URL", "").strip()
@@ -69,13 +79,7 @@ def _ignored_libraries() -> set[str]:
 
 
 def _ignored_path_prefixes() -> tuple[str, ...]:
-    raw = os.environ.get("CLEANARR_WEBHOOK_IGNORED_PATH_PREFIXES", "")
-    prefixes = []
-    for item in raw.split(","):
-        normalized = item.strip().rstrip("/").casefold()
-        if normalized:
-            prefixes.append(normalized)
-    return tuple(prefixes)
+    return parse_ignored_prefixes(os.environ.get(IGNORED_PATH_PREFIXES_ENV, ""))
 
 
 def _event_path(webhook_event: dict | None) -> str:
@@ -101,13 +105,7 @@ def _event_path(webhook_event: dict | None) -> str:
 
 
 def _ignored_path_for_event(webhook_event: dict | None) -> str:
-    event_path = _event_path(webhook_event)
-    if not event_path:
-        return ""
-    for prefix in _ignored_path_prefixes():
-        if event_path == prefix or event_path.startswith(prefix + "/"):
-            return prefix
-    return ""
+    return matching_prefix(_event_path(webhook_event), _ignored_path_prefixes())
 
 
 def _proxy_sink_mode() -> str:
@@ -733,11 +731,31 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
-        try:
-            content_len = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
+        raw_content_length = self.headers.get("Content-Length")
+        if raw_content_length is None:
             content_len = 0
-        body = self.rfile.read(content_len)
+        else:
+            try:
+                content_len = int(raw_content_length.strip())
+            except ValueError:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","message":"Invalid Content-Length"}\n')
+                return
+            if content_len < 0:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","message":"Invalid Content-Length"}\n')
+                return
+            if content_len > MAX_WEBHOOK_BODY_BYTES:
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"error","message":"Payload Too Large"}\n')
+                return
+        body = self.rfile.read(content_len) if content_len > 0 else b""
         content_type = self.headers.get("Content-Type", "application/json")
         query = dict(parse_qsl(parsed_url.query, keep_blank_values=True))
 

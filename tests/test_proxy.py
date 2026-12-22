@@ -447,6 +447,92 @@ class TestProxyHandler(unittest.TestCase):
         mock_publish.assert_not_called()
         mock_forward.assert_not_called()
 
+    @patch("cleanarr.webhook.proxy._forward_webhook_request")
+    @patch("cleanarr.webhook.proxy._publish_webhook_event_to_sqs")
+    def test_do_POST_rejects_negative_content_length_without_reading(self, mock_publish, mock_forward):
+        for raw_len in ("-1", "-42"):
+            with self.subTest(content_length=raw_len):
+                with patch.object(proxy_module.ProxyHandler, "setup"), \
+                     patch.object(proxy_module.ProxyHandler, "handle"), \
+                     patch.object(proxy_module.ProxyHandler, "finish"):
+                    handler = proxy_module.ProxyHandler(self.mock_request, ("127.0.0.1", 12345), self.mock_server)
+
+                handler.path = "/plex/webhook"
+                handler.command = "POST"
+                handler.headers = {"Content-Length": raw_len, "Content-Type": "application/json"}
+                handler.rfile = MagicMock()
+                handler.wfile = io.BytesIO()
+                handler.send_response = MagicMock()
+                handler.send_header = MagicMock()
+                handler.end_headers = MagicMock()
+                handler.client_address = ("127.0.0.1", 12345)
+
+                handler.do_POST()
+
+                handler.send_response.assert_called_once_with(400)
+                handler.rfile.read.assert_not_called()
+                payload = json.loads(handler.wfile.getvalue().decode("utf-8").strip())
+                self.assertEqual(payload["status"], "error")
+                mock_publish.assert_not_called()
+                mock_forward.assert_not_called()
+
+    @patch("cleanarr.webhook.proxy._forward_webhook_request")
+    @patch("cleanarr.webhook.proxy._publish_webhook_event_to_sqs")
+    def test_do_POST_rejects_non_numeric_content_length_without_reading(self, mock_publish, mock_forward):
+        for raw_len in ("abc", "", "12.5"):
+            with self.subTest(content_length=raw_len):
+                with patch.object(proxy_module.ProxyHandler, "setup"), \
+                     patch.object(proxy_module.ProxyHandler, "handle"), \
+                     patch.object(proxy_module.ProxyHandler, "finish"):
+                    handler = proxy_module.ProxyHandler(self.mock_request, ("127.0.0.1", 12345), self.mock_server)
+
+                handler.path = "/plex/webhook"
+                handler.command = "POST"
+                handler.headers = {"Content-Length": raw_len, "Content-Type": "application/json"}
+                handler.rfile = MagicMock()
+                handler.wfile = io.BytesIO()
+                handler.send_response = MagicMock()
+                handler.send_header = MagicMock()
+                handler.end_headers = MagicMock()
+                handler.client_address = ("127.0.0.1", 12345)
+
+                handler.do_POST()
+
+                handler.send_response.assert_called_once_with(400)
+                handler.rfile.read.assert_not_called()
+                payload = json.loads(handler.wfile.getvalue().decode("utf-8").strip())
+                self.assertEqual(payload["status"], "error")
+                mock_publish.assert_not_called()
+                mock_forward.assert_not_called()
+
+    @patch("cleanarr.webhook.proxy._forward_webhook_request")
+    @patch("cleanarr.webhook.proxy._publish_webhook_event_to_sqs")
+    def test_do_POST_rejects_oversized_content_length_without_reading(self, mock_publish, mock_forward):
+        oversized = str(proxy_module.MAX_WEBHOOK_BODY_BYTES + 1)
+        with patch.object(proxy_module.ProxyHandler, "setup"), \
+             patch.object(proxy_module.ProxyHandler, "handle"), \
+             patch.object(proxy_module.ProxyHandler, "finish"):
+            handler = proxy_module.ProxyHandler(self.mock_request, ("127.0.0.1", 12345), self.mock_server)
+
+        handler.path = "/plex/webhook"
+        handler.command = "POST"
+        handler.headers = {"Content-Length": oversized, "Content-Type": "application/json"}
+        handler.rfile = MagicMock()
+        handler.wfile = io.BytesIO()
+        handler.send_response = MagicMock()
+        handler.send_header = MagicMock()
+        handler.end_headers = MagicMock()
+        handler.client_address = ("127.0.0.1", 12345)
+
+        handler.do_POST()
+
+        handler.send_response.assert_called_once_with(413)
+        handler.rfile.read.assert_not_called()
+        payload = json.loads(handler.wfile.getvalue().decode("utf-8").strip())
+        self.assertEqual(payload["status"], "error")
+        mock_publish.assert_not_called()
+        mock_forward.assert_not_called()
+
 
 class TestOidcRetryAndFormParse(unittest.TestCase):
     @patch("cleanarr.webhook.proxy.time.sleep", return_value=None)
