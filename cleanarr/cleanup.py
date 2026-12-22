@@ -108,18 +108,24 @@ def _get_env(*keys, default=None):
     return default
 
 
-def _env_int(*keys, default):
-    """Parse an integer env var; warn and use ``default`` when it is not numeric."""
+def _env_int(*keys, default, min_value=None):
+    """Parse an integer env var; warn and use ``default`` when it is invalid."""
     raw = _get_env(*keys)
     if raw is None:
         return int(default)
     try:
-        return int(str(raw).strip())
+        value = int(str(raw).strip())
     except (TypeError, ValueError):
         logger.warning(
             f"Ignoring non-numeric {'/'.join(keys)}={raw!r}; using default {default}"
         )
         return int(default)
+    if min_value is not None and value < min_value:
+        logger.warning(
+            f"Ignoring out-of-range {'/'.join(keys)}={raw!r} (< {min_value}); using default {default}"
+        )
+        return int(default)
+    return value
 
 
 def _env_port(*keys, default: int) -> int:
@@ -247,7 +253,11 @@ CONFIG = {
         "port": _env_port("CLEANARR_TRANSMISSION_PORT", default=9091),
         "username": _get_env("CLEANARR_TRANSMISSION_USERNAME"),
         "password": _get_env("CLEANARR_TRANSMISSION_PASSWORD"),
-        "rpc_timeout_seconds": _env_int("CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS", default=90),
+        "rpc_timeout_seconds": _env_int(
+            "CLEANARR_TRANSMISSION_RPC_TIMEOUT_SECONDS",
+            default=90,
+            min_value=1,
+        ),
     },
     "log_file": _get_env("CLEANARR_LOG_FILE", default="/logs/plex-cleanup.log"),
     "debug": _env_flag("CLEANARR_DEBUG", default="true"),
