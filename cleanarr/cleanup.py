@@ -128,6 +128,17 @@ def _env_int(*keys, default, min_value=None):
     return value
 
 
+def _env_port(*keys, default: int) -> int:
+    """Parse a TCP port env var (1..65535); warn and use ``default`` if out of range."""
+    value = _env_int(*keys, default=default)
+    if value < 1 or value > 65535:
+        logger.warning(
+            f"Ignoring out-of-range {'/'.join(keys)}={value} (must be between 1 and 65535); using default {default}"
+        )
+        return int(default)
+    return value
+
+
 def _env_flag(*keys, default="false"):
     return _get_env(*keys, default=default).lower() in ("true", "1", "yes")
 
@@ -239,7 +250,7 @@ CONFIG = {
     },
     "transmission": {
         "host": _get_env("CLEANARR_TRANSMISSION_HOST", default="transmission"),
-        "port": _env_int("CLEANARR_TRANSMISSION_PORT", default=9091),
+        "port": _env_port("CLEANARR_TRANSMISSION_PORT", default=9091),
         "username": _get_env("CLEANARR_TRANSMISSION_USERNAME"),
         "password": _get_env("CLEANARR_TRANSMISSION_PASSWORD"),
         "rpc_timeout_seconds": _env_int(
