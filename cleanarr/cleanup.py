@@ -21,6 +21,7 @@ import json
 import time
 import re
 import threading
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -1910,9 +1911,9 @@ class MediaCleanup:
             t = re.sub(r"^the\s+", "", t)
             # remove possessives like "'s"
             t = re.sub(r"'s\b", "", t)
-            # remove non-alphanumeric
-            t = re.sub(r"[^a-z0-9]", "", t)
-            return t.strip()
+            # Keep Unicode letters and their marks, including vowel signs.
+            t = unicodedata.normalize("NFC", t)
+            return "".join(ch for ch in t if ch.isalnum() or unicodedata.category(ch).startswith("M"))
 
         def tokenize(t):
             return {
@@ -1939,7 +1940,9 @@ class MediaCleanup:
 
         # Fallback: try normalized matching
         target_norm = normalize(movie["title"])
-        norm_title_matches = [m for m in movie_list if normalize(m.get("title")) == target_norm]
+        norm_title_matches = []
+        if any(ch.isalnum() for ch in target_norm):
+            norm_title_matches = [m for m in movie_list if normalize(m.get("title")) == target_norm]
         if len(norm_title_matches) == 1 and movie.get("year") is None:
             logger.info(f"Matched by normalized title only (unique match): Radarr='{norm_title_matches[0]['title']}' for Plex='{movie['title']}'")
             return {
