@@ -800,7 +800,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         self.command,
                     )
                 else:
-                    webhook_event = _parse_jellyfin_webhook_event(
+                    parser = (
+                        _parse_emby_webhook_event
+                        if parsed_url.path == "/emby/webhook"
+                        else _parse_jellyfin_webhook_event
+                    )
+                    webhook_event = parser(
                         body,
                         self.client_address[0] if self.client_address else "",
                         self.command,
