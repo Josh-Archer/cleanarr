@@ -782,6 +782,45 @@ class TestMediaCleanup(unittest.TestCase):
         mock_remove_torrent.assert_not_called()
         mock_remove_watchlist.assert_not_called()
 
+    def test_already_absent_episode_is_a_read_only_skip(self):
+        with patch.object(self.cleanup, "_sonarr_request", return_value={
+            "id": 16722, "hasFile": False, "episodeFileId": 0,
+        }) as request, \
+             patch.object(self.cleanup, "delete_sonarr_episode_file") as delete, \
+             patch.object(self.cleanup, "unmonitor_sonarr_episode") as unmonitor, \
+             patch.object(self.cleanup, "remove_torrent_by_file_path") as torrent, \
+             patch.object(self.cleanup, "remove_from_plex_watchlist") as watchlist, \
+             patch.object(self.cleanup, "_record_decision") as decision:
+            self.assertFalse(self.cleanup._delete_episode_and_cleanup(
+                "Test S1E5", "standard watched", 0, 16722,
+                file_path="/media/test.mkv", rating_key="123",
+            ))
+        request.assert_called_once_with("episode/16722")
+        for operation in (delete, unmonitor, torrent, watchlist):
+            operation.assert_not_called()
+        self.assertEqual(self.cleanup.run_summary["errors"], [])
+        self.assertEqual(self.cleanup.run_summary["tv_deletions"], [])
+        self.assertEqual(decision.call_args.kwargs["reason"], "sonarr_episode_file_already_absent")
+
+    def test_missing_file_id_does_not_hide_uncertain_or_new_file(self):
+        for current in (
+            None, {}, {"id": 4, "hasFile": False, "episodeFileId": 0},
+            {"id": 16722, "hasFile": False},
+            {"id": 16722, "hasFile": True, "episodeFileId": 9},
+            {"id": 16722, "hasFile": False, "episodeFileId": 9},
+        ):
+            with self.subTest(current=current):
+                self.cleanup.run_summary["errors"] = []
+                with patch.object(self.cleanup, "_sonarr_request", return_value=current) as request, \
+                     patch.object(self.cleanup, "unmonitor_sonarr_episode") as unmonitor:
+                    self.assertFalse(self.cleanup._delete_episode_and_cleanup(
+                        "Test S1E5", "standard watched", 0, 16722,
+                    ))
+                request.assert_called_once_with("episode/16722")
+                unmonitor.assert_not_called()
+                self.assertEqual(len(self.cleanup.run_summary["errors"]), 1)
+                self.assertEqual(self.cleanup.run_summary["tv_deletions"], [])
+
     @staticmethod
     def _rpc_torrent_for_path(torrent_id, path, rate=0, *, percent_done=1,
                               completed=41, sibling=None):
