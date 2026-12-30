@@ -2098,6 +2098,29 @@ class MediaCleanup:
             decision_details["related_users"] = list(related_users)
         if watched_by is not None:
             decision_details["watched_by"] = watched_by
+        # A stale watched-library entry can outlive its Sonarr file. Confirm
+        # absence against the exact episode, rather than treating a missing
+        # ID as a successful delete or acting on a newly downloaded file.
+        if not file_id and type(episode_id) is int and episode_id > 0:
+            current = self._sonarr_request(f"episode/{episode_id}")
+            if (
+                isinstance(current, dict)
+                and type(current.get("id")) is int
+                and current["id"] == episode_id
+                and current.get("hasFile") is False
+                and type(current.get("episodeFileId")) is int
+                and current["episodeFileId"] == 0
+            ):
+                logger.info(f"Skipping {episode_label}: Sonarr confirms file already absent")
+                self._record_decision(
+                    reason_code="skip",
+                    media_type="episode",
+                    media_title=episode_label,
+                    reason="sonarr_episode_file_already_absent",
+                    details=decision_details,
+                )
+                return False
+
         if self.delete_sonarr_episode_file(file_id):
             if int(CONFIG.get("grace_days", 0) or 0) > 0:
                 self.run_summary.setdefault("deleted_after_grace", []).append(episode_label)
